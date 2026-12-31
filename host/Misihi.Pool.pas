@@ -279,6 +279,9 @@ begin
           [Version.Settings.Name, Version.Settings.Version, Name]);
     if Version.Settings.Check <> '' then
       Result.Call(Version.Settings.Check, '', Left(Limit));
+    { The setting calls is about those of the program. With 1, a new machine would otherwise be
+      used up before anybody has called it, and be replaced again and again. }
+    Result.ResetCalls;
   except
     Result.Free;
     raise;

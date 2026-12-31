@@ -76,6 +76,8 @@ type
     function ProcessId: Integer;
     { How many calls there were }
     property Calls: Integer read FCalls;
+    { From here on Calls begins at 0 again. }
+    procedure ResetCalls;
     { What the module and the kernel have written }
     function Log: string;
   end;
@@ -259,6 +261,11 @@ end;
 function TRunningModule.ProcessId: Integer;
 begin
   Result := FProcess.ProcessID;
+end;
+
+procedure TRunningModule.ResetCalls;
+begin
+  FCalls := 0;
 end;
 
 procedure TRunningModule.CloseChannel;
