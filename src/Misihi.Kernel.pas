@@ -86,6 +86,13 @@ var
   Root: PQ;
   Dev: QWord;                { the registers of the console }
   DevIrq: LongWord;
+{$ifdef CPUX86_64}
+  { The same console on PCI, for a QEMU without microvm: its registers, where to notify,
+    and the table of its interrupts }
+  Pci, PciNotify, PciTable: QWord;
+  PciStep: LongWord;
+  PciQueue: array[0..5] of Word;
+{$endif}
   Rx, Tx, CtlRx, CtlTx: PQueue;
   CtlSeen, CtlRxSeen: Word;
   HostGone: Boolean;         { the program that uses the module has closed the port }
@@ -93,7 +100,12 @@ var
   RxBuf: PByte;
   RxSeen, TxSeen: Word;
   RxHave, RxAt, RxId: LongWord;
-  EpochMs, StartTicks, TickHz: QWord;
+  EpochMs, StartTicks, TickHz, LastNs: QWord;
+{$ifdef CPUX86_64}
+  Measuring: Boolean;
+  TimerBase: LongWord;
+  TimerTicks: QWord;
+{$endif}
   CmdLine: PChar;
   Unknown: array[0..511] of Boolean;
 
@@ -106,6 +118,10 @@ procedure PowerOff; external name 'misihi_off';
 {$ifdef CPUX86_64}
 procedure Out8(Port, Value: LongWord); external name 'misihi_out8';
 function In8(Port: LongWord): LongWord; external name 'misihi_in8';
+procedure Out32(Port, Value: LongWord); external name 'misihi_out32';
+function In32(Port: LongWord): LongWord; external name 'misihi_in32';
+procedure CpuId(Leaf: LongWord; Values: PLongWord); external name 'misihi_cpuid';
+procedure WriteMsr(Index: LongWord; Value: QWord); external name 'misihi_write_msr';
 {$else}
 function TickRate: QWord; external name 'misihi_tick_rate';
 function PhdrCount: QWord; external name 'misihi_phdr_count';
@@ -121,6 +137,11 @@ end;
 procedure Put32(Addr: QWord; Value: LongWord);
 begin
   PD(Addr)^ := Value;
+end;
+
+procedure Put16(Addr: QWord; Value: Word);
+begin
+  PWord(Addr)^ := Value;
 end;
 
 function Get16(P: PWord): Word;
@@ -326,7 +347,16 @@ begin
     Inc(P);
   end;
 {$ifdef CPUX86_64}
-  MapRange($FEB00000, $FEB00000, $10000, acDevice);
+  if Pci <> 0 then
+  begin
+    MapRange(Pci and not QWord(PageSize - 1), Pci and not QWord(PageSize - 1), PageSize, acDevice);
+    MapRange(PciNotify and not QWord(PageSize - 1), PciNotify and not QWord(PageSize - 1),
+      PageSize, acDevice);
+    MapRange(PciTable and not QWord(PageSize - 1), PciTable and not QWord(PageSize - 1),
+      PageSize, acDevice);
+  end
+  else
+    MapRange($FEB00000, $FEB00000, $10000, acDevice);
   MapRange($FEC00000, $FEC00000, PageSize, acDevice);
   MapRange($FEE00000, $FEE00000, PageSize, acDevice);
 {$else}
@@ -346,6 +376,24 @@ end;
 
 procedure SetupQueue(Index: LongWord; Q: PQueue);
 begin
+{$ifdef CPUX86_64}
+  if Pci <> 0 then
+  begin
+    Put16(Pci + 22, Index);
+    Put16(Pci + 24, QueueSize);
+    if Index in [2, 4] then Put16(Pci + 26, 0)     { the first interrupt of the table }
+    else Put16(Pci + 26, $FFFF);
+    PciQueue[Index] := Get16(PWord(Pci + 30));
+    Put32(Pci + 32, LongWord(PtrUInt(Q)));
+    Put32(Pci + 36, PtrUInt(Q) shr 32);
+    Put32(Pci + 40, LongWord(PtrUInt(@Q^.AvailFlags)));
+    Put32(Pci + 44, PtrUInt(@Q^.AvailFlags) shr 32);
+    Put32(Pci + 48, LongWord(PtrUInt(@Q^.UsedFlags)));
+    Put32(Pci + 52, PtrUInt(@Q^.UsedFlags) shr 32);
+    Put16(Pci + 28, 1);
+    Exit;
+  end;
+{$endif}
   Put32(Dev + RegQueueSel, Index);
   Put32(Dev + RegQueueNum, QueueSize);
   Put32(Dev + RegDesc, LongWord(PtrUInt(Q)));
@@ -355,6 +403,89 @@ begin
   Put32(Dev + RegUsed, LongWord(PtrUInt(@Q^.UsedFlags)));
   Put32(Dev + RegUsed + 4, PtrUInt(@Q^.UsedFlags) shr 32);
   Put32(Dev + RegQueueReady, 1);
+end;
+
+procedure Notify(Index: LongWord);
+begin
+{$ifdef CPUX86_64}
+  if Pci <> 0 then
+  begin
+    Put16(PciNotify + QWord(PciQueue[Index]) * PciStep, Index);
+    Exit;
+  end;
+{$endif}
+  Put32(Dev + RegNotify, Index);
+end;
+
+procedure SetStatus(Value: LongWord);
+begin
+{$ifdef CPUX86_64}
+  if Pci <> 0 then
+  begin
+    PByte(Pci + 20)^ := Value;
+    Exit;
+  end;
+{$endif}
+  Put32(Dev + RegStatus, Value);
+end;
+
+function Status: LongWord;
+begin
+{$ifdef CPUX86_64}
+  if Pci <> 0 then Exit(PByte(Pci + 20)^);
+{$endif}
+  Status := Get32(Dev + RegStatus);
+end;
+
+function Features(High: LongWord): LongWord;
+begin
+{$ifdef CPUX86_64}
+  if Pci <> 0 then
+  begin
+    Put32(Pci, High);
+    Exit(Get32(Pci + 4));
+  end;
+{$endif}
+  Put32(Dev + RegDevSel, High);
+  Features := Get32(Dev + RegDevFeatures);
+end;
+
+procedure SetFeatures(High, Value: LongWord);
+begin
+{$ifdef CPUX86_64}
+  if Pci <> 0 then
+  begin
+    Put32(Pci + 8, High);
+    Put32(Pci + 12, Value);
+    Exit;
+  end;
+{$endif}
+  Put32(Dev + RegDrvSel, High);
+  Put32(Dev + RegDrvFeatures, Value);
+end;
+
+{ Only the features that are used: version 1, and more than one port }
+procedure StartConsole;
+var
+  Found: Boolean;
+begin
+  Found := Dev <> 0;
+{$ifdef CPUX86_64}
+  Found := Found or (Pci <> 0);
+{$endif}
+  if not Found then begin Log(CmdLine); Die(' no virtio console', 0); end;
+  if Dev <> 0 then
+    if Get32(Dev + RegVersion) <> 2 then Die('virtio-mmio version', Get32(Dev + RegVersion));
+  SetStatus(0);
+  while Status <> 0 do ;
+  SetStatus(1);
+  SetStatus(3);
+  if Features(1) and 1 = 0 then Die('virtio without VERSION_1', 0);
+  if Features(0) and 2 = 0 then Die('the console has a single port', 0);
+  SetFeatures(0, 2);
+  SetFeatures(1, 1);
+  SetStatus(11);
+  if Status and 8 = 0 then Die('virtio features refused', 0);
 end;
 
 procedure Offer(Q: PQueue; Id: Word);
@@ -369,6 +500,14 @@ procedure SetupInterrupt;
 {$ifdef CPUX86_64}
 begin
   Put32($FEE000F0, $1FF);                         { the local controller on }
+  if Pci <> 0 then
+  begin
+    Put32(PciTable, $FEE00000);
+    Put32(PciTable + 4, 0);
+    Put32(PciTable + 8, $40);                     { edge, vector 64 }
+    Put32(PciTable + 12, 0);
+    Exit;
+  end;
   Put32($FEC00000, $10 + DevIrq * 2 + 1);
   Put32($FEC00010, 0);
   Put32($FEC00000, $10 + DevIrq * 2);
@@ -393,7 +532,7 @@ begin
   CtlTx^.Desc[0].Addr := PtrUInt(CtlMessage);
   CtlTx^.Desc[0].Len := 8;
   Offer(CtlTx, 0);
-  Put32(Dev + RegNotify, 3);
+  Notify(3);
   Inc(CtlSeen);
   while Get16(@CtlTx^.UsedIdx) <> CtlSeen do ;
 end;
@@ -402,21 +541,7 @@ procedure SetupConsole;
 var
   I: LongInt;
 begin
-  if Dev = 0 then begin Log(CmdLine); Die(' no virtio console', 0); end;
-  if Get32(Dev + RegVersion) <> 2 then Die('virtio-mmio version', Get32(Dev + RegVersion));
-  Put32(Dev + RegStatus, 0);
-  Put32(Dev + RegStatus, 1);
-  Put32(Dev + RegStatus, 3);
-  Put32(Dev + RegDevSel, 1);
-  if Get32(Dev + RegDevFeatures) and 1 = 0 then Die('virtio without VERSION_1', 0);
-  Put32(Dev + RegDevSel, 0);
-  if Get32(Dev + RegDevFeatures) and 2 = 0 then Die('the console has a single port', 0);
-  Put32(Dev + RegDrvSel, 0);
-  Put32(Dev + RegDrvFeatures, 2);
-  Put32(Dev + RegDrvSel, 1);
-  Put32(Dev + RegDrvFeatures, 1);
-  Put32(Dev + RegStatus, 11);
-  if Get32(Dev + RegStatus) and 8 = 0 then Die('virtio features refused', 0);
+  StartConsole;
   Rx := PQueue(AllocPages(1)); Zero(PByte(Rx), PageSize);
   Tx := PQueue(AllocPages(1)); Zero(PByte(Tx), PageSize);
   RxBuf := PByte(AllocPages(QueueSize * 4));
@@ -430,7 +555,7 @@ begin
   Tx^.AvailFlags := 1;
   CtlTx^.AvailFlags := 1;
   SetupInterrupt;
-  Put32(Dev + RegStatus, 15);
+  SetStatus(15);
   for I := 0 to QueueSize - 1 do
   begin
     Rx^.Desc[I].Addr := PtrUInt(RxBuf) + QWord(I) * 16384;
@@ -445,10 +570,10 @@ begin
     CtlRx^.Desc[I].Flags := 2;
     Offer(CtlRx, I);
   end;
-  Put32(Dev + RegNotify, 2);
+  Notify(2);
   Control($FFFFFFFF, 0, 1);       { the device is ready }
   Control(1, 3, 1);               { the port is ready }
-  Put32(Dev + RegNotify, 4);
+  Notify(4);
   Control(1, 6, 1);               { the port is open }
 end;
 
@@ -468,7 +593,7 @@ begin
       HostGone := PWord(Message + 6)^ = 0;
     Inc(CtlRxSeen);
     Offer(CtlRx, Id);
-    Put32(Dev + RegNotify, 2);
+    Notify(2);
   end;
 end;
 
@@ -510,7 +635,7 @@ begin
   if RxHave = 0 then
   begin
     Offer(Rx, RxId);
-    Put32(Dev + RegNotify, 4);
+    Notify(4);
   end;
   Receive := N;
 end;
@@ -527,7 +652,7 @@ begin
   Tx^.Desc[0].Len := Count;
   Tx^.Desc[0].Flags := 0;
   Offer(Tx, 0);
-  Put32(Dev + RegNotify, 5);
+  Notify(5);
   Inc(TxSeen);
   while Get16(@Tx^.UsedIdx) <> TxSeen do ;
   Send := Count;
@@ -535,12 +660,23 @@ end;
 
 { Time }
 
+{$ifdef CPUX86_64}
+procedure Measure; forward;
+{$endif}
+
 function NowNs: QWord;
 var
   T: QWord;
 begin
+{$ifdef CPUX86_64}
+  if Measuring then Measure;
+{$endif}
   T := Ticks - StartTicks;
-  NowNs := (T div TickHz) * 1000000000 + (T mod TickHz) * 1000000000 div TickHz;
+  T := (T div TickHz) * 1000000000 + (T mod TickHz) * 1000000000 div TickHz;
+  { A better rate must not turn the time back. }
+  if T < LastNs then T := LastNs;
+  LastNs := T;
+  NowNs := T;
 end;
 
 { System calls }
@@ -681,7 +817,7 @@ begin
 {$ifdef CPUX86_64}
   if Vector = $40 then
   begin
-    Put32(Dev + RegIrqAck, Get32(Dev + RegIrq));
+    if Dev <> 0 then Put32(Dev + RegIrqAck, Get32(Dev + RegIrq));
     Put32($FEE000B0, 0);
     Exit;
   end;

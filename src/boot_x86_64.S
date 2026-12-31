@@ -217,6 +217,26 @@ misihi_ticks:
         shlq $32, %rdx
         orq %rdx, %rax
         ret
+        .globl misihi_cpuid
+misihi_cpuid:                           /* leaf, room for eax, ebx, ecx, edx */
+        pushq %rbx
+        movl %edi, %eax
+        xorl %ecx, %ecx
+        cpuid
+        movl %eax, (%rsi)
+        movl %ebx, 4(%rsi)
+        movl %ecx, 8(%rsi)
+        movl %edx, 12(%rsi)
+        popq %rbx
+        ret
+        .globl misihi_write_msr
+misihi_write_msr:                       /* register, value */
+        movl %edi, %ecx
+        movl %esi, %eax
+        movq %rsi, %rdx
+        shrq $32, %rdx
+        wrmsr
+        ret
         .globl misihi_random
 misihi_random:                          /* 0 when the processor has none */
         pushq %rbx
@@ -246,10 +266,23 @@ misihi_in8:
         xorl %eax, %eax
         inb %dx, %al
         ret
+        .globl misihi_out32
+misihi_out32:
+        movl %edi, %edx
+        movl %esi, %eax
+        outl %eax, %dx
+        ret
+        .globl misihi_in32
+misihi_in32:
+        movl %edi, %edx
+        inl %dx, %eax
+        ret
         .globl misihi_off
 misihi_off:                             /* triple fault: the machine resets, QEMU ends */
         lidt nothing
         int3
         .section .rodata
 nothing: .skip 10
+        /* The host reads the number: 2 has a clock for KVM, and PCI. */
+        .asciz "misihi.kernel=2"
         .section .note.GNU-stack, "", @progbits

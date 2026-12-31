@@ -12,6 +12,7 @@ type
     procedure CheckRefused(const Bytes: RawByteString; const Part: string);
   published
     procedure TestCpuOfModules;
+    procedure TestKernelOfModules;
     procedure TestImageHeader;
     procedure TestSegmentsKeepTheirPlace;
     procedure TestRefusesOtherFiles;
@@ -61,6 +62,12 @@ begin
     end;
   end;
   Fail('It was taken.');
+end;
+
+procedure TImageTest.TestKernelOfModules;
+begin
+  CheckEquals(1, KernelOf('a module from before the number'));
+  CheckEquals(12, KernelOf('..'#0'misihi.kernel=12'#0'3'));
 end;
 
 procedure TImageTest.TestCpuOfModules;

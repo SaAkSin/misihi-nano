@@ -18,6 +18,7 @@ type
   published
     procedure TestReadsModule;
     procedure TestChanges;
+    procedure TestAccelerator;
     procedure TestMaxIsNotBelowWarm;
     procedure TestRefusesMistakes;
     procedure TestRefusesMistakesInChanges;
@@ -94,6 +95,19 @@ begin
   CheckEquals(2, Settings.Warm);
   CheckEquals(3, Settings.Max);
   CheckEquals(7, Settings.Calls);
+end;
+
+procedure TSettingsTest.TestAccelerator;
+begin
+  if GetEnvironmentVariable('MISIHI_ACCELERATOR') = '' then
+  begin
+    Write(Start + '}');
+    CheckEquals('auto', LoadModule(FFolder).Accelerator);
+  end;
+  Write(Start + ',"accelerator":"kvm"}');
+  CheckEquals('kvm', LoadModule(FFolder).Accelerator);
+  { Emulation }
+  CheckEquals('', LoadModule(FFolder, '{"accelerator":""}').Accelerator);
 end;
 
 procedure TSettingsTest.TestMaxIsNotBelowWarm;

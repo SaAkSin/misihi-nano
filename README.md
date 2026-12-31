@@ -52,7 +52,7 @@ Pool.HotSwap('새 버전의 폴더');
 | `warm` | 미리 띄워 둘 VM의 수 | 1 |
 | `max` | 동시에 띄울 VM의 수. `warm`보다 작으면 `warm`과 같습니다. | 4 |
 | `calls` | VM 하나를 이만큼 부른 뒤 새것으로 바꿉니다. 0이면 바꾸지 않습니다. | 0 |
-| `accelerator` | `hvf`, `kvm` 또는 빈 값(에뮬레이션) | `MISIHI_ACCELERATOR` |
+| `accelerator` | `auto`는 실제 가상화를 쓸 수 있으면 쓰고, 아니면 에뮬레이션으로 돕니다. `kvm`과 `hvf`는 그것만 쓰고, 빈 값은 에뮬레이션입니다. | `auto` |
 
 `name`, `version`, `files`, `functions`는 꼭 적습니다. `functions`에 없는 함수는 부를 수 없습니다. `check`에 함수를 적으면 VM을 쓰기 전에 빈 데이터로 불러 봅니다.
 
@@ -92,7 +92,7 @@ end;
 
 ## 속도
 
-Mac에서는 환경 변수 `MISIHI_ACCELERATOR=hvf`를 주면 같은 종류의 CPU로 만든 모듈을 에뮬레이션 대신 실제 가상화로 띄웁니다. `TMachine.Create`의 세 번째 값도 같습니다. 재는 명령은 `build/MisihiNano bench <모듈> [사진]`입니다.
+실제 가상화는 컴퓨터와 같은 종류의 CPU로 만든 모듈에만 됩니다. 풀은 되는 곳에서 저절로 씁니다. 터미널에서는 `MISIHI_ACCELERATOR`에 `hvf`(Mac)나 `kvm`(리눅스)을 적고, `TMachine.Create`에서는 세 번째 값으로 정합니다. 재는 명령은 `build/MisihiNano bench <모듈> [사진]`입니다.
 
 | Apple M1, ARM64 모듈 | 실제 가상화 | 에뮬레이션 |
 | --- | --- | --- |
@@ -100,17 +100,23 @@ Mac에서는 환경 변수 `MISIHI_ACCELERATOR=hvf`를 주면 같은 종류의 C
 | 호출 한 번 | 0.07ms | 0.12ms |
 | 4000×3000 JPEG 썸네일(한 번) | 0.4초 | 5.0초 |
 
+## QEMU
+
+리눅스에서 실제 가상화를 쓰려면 앱의 계정이 `/dev/kvm`을 읽고 쓸 수 있어야 합니다. Rocky Linux와 RHEL에서는 `sudo dnf install qemu-kvm-core`로 설치합니다. 이 QEMU에는 가벼운 기계(microvm)가 없어 일반 PC로 띄우므로 시작이 조금 더 걸립니다. 다른 QEMU를 쓰려면 `MISIHI_QEMU`에 그 파일을 적습니다. 파일 이름이 `qemu-kvm`이면 일반 PC로 띄웁니다.
+
 ## 시험
 
 ```sh
 ARTI_STUDIO=<아띠 스튜디오의 폴더> tests/run.sh
 ```
 
+`MISIHI_CPUS=x86_64`를 주면 한 종류의 CPU만 시험합니다.
+
 아띠 스튜디오에서는 `MisihiNano.dpr`을 열고 `Alt+F9`를 누릅니다. 먼저 `scripts/build.sh`로 모듈을 만들어 두어야 합니다.
 
 ## 아직 안 되는 것
 
-- KVM과 Firecracker에서는 실행하지 않았습니다. x86-64 커널은 KVM의 시계를 아직 읽지 못합니다.
+- Firecracker와 ARM64의 KVM에서는 실행하지 않았습니다.
 - 모듈은 리눅스에서만 빌드합니다. 다른 컴퓨터에서는 만든 파일을 `build`의 같은 자리에 복사합니다.
 - `Misihi.Machine`은 유닉스 소켓을 써서 윈도우즈에서 컴파일되지 않습니다.
 - 앱이 갑자기 꺼지면 기다리던 VM도 스스로 꺼집니다. 다만 그때 끝나지 않는 함수를 돌던 VM은 남고, 임시 폴더의 `misihi-*`도 남습니다.

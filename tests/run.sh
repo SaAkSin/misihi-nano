@@ -9,7 +9,8 @@ if [ ! -f "$STUDIO/scripts/fpc.sh" ]; then
   echo "Set ARTI_STUDIO to the sources of Arti Studio." >&2
   exit 2
 fi
-scripts/build.sh
+# MISIHI_CPUS=x86_64 leaves the other processor out.
+scripts/build.sh $MISIHI_CPUS
 OUT=$ROOT/build/tests
 rm -rf "$OUT"
 mkdir -p "$OUT/units"
