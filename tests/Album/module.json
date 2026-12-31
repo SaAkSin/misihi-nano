@@ -1,0 +1,9 @@
+{
+  "name": "album",
+  "version": "0.1.0",
+  "files": { "x86_64": "Album", "aarch64": "Album.img" },
+  "functions": ["echo", "IAlbum.Thumbnail", "IAlbum.Same", "IAlbum.Negate", "IAlbum.Turn", "IAlbum.Join", "IAlbum.Nothing", "IAlbum.Fail"],
+  "check": "echo",
+  "memory": 128,
+  "timeout": 20000
+}

@@ -3,3 +3,5 @@ Linux64/
 macOS/
 Win64/
 arti.cfg
+tests/Album/AlbumStub.pas
+tests/Album/AlbumServe.pas

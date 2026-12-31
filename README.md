@@ -10,6 +10,8 @@ Pascal 모듈 하나를 운영체제 없이 작은 VM으로 부팅합니다. [To
 | `modules` | 모듈. `Picture`는 사진의 썸네일을 만들고, `Upload`는 올라온 파일을 검사합니다. |
 | `host` | 앱이 쓰는 유닛. `Misihi.Pool`은 모듈을 미리 띄워 두고 새 버전으로 핫스왑합니다. `Misihi.Machine`은 VM 하나를 다룹니다. `Misihi.Modules`는 앱과 함께 배포한 모듈이나 다른 컴퓨터의 모듈을 이름으로 부릅니다. `MisihiServe.dpr`은 다른 컴퓨터의 앱이 모듈을 부르게 하는 서버 프로그램입니다. |
 | `MisihiNano.dpr` | 터미널에서 모듈을 부르는 프로그램. 아띠 스튜디오로 여는 프로젝트입니다. |
+| `shared` | 앱과 모듈이 함께 쓰는 유닛. `Misihi.Data`는 함수의 값을 데이터로 옮깁니다. |
+| `tools` | `Misihi.Stubs`는 [선언](#함수-선언과-stub)에서 앱과 모듈의 유닛을 만듭니다. |
 | `tests` | `Unit`과 `Feature`의 DUnit 시험 |
 
 프로젝트의 이름은 misihi-nano이고, 코드의 유닛은 `Misihi.`로 시작합니다. Pascal의 이름에는 `-`를 쓸 수 없습니다.
@@ -80,6 +82,42 @@ Pool.HotSwap('새 버전의 폴더');
 - 보통 PDF도 실행 명령과 똑같은 글자(`/Launch` 등)가 압축되지 않은 채 있으면 거절할 수 있습니다.
 - 한 파일을 본 VM은 다시 쓰지 않습니다(`calls`가 1). 앞 사람의 파일이 남아 다음 사람에게 보이는 일이 없습니다.
 - 파일은 63MB까지입니다.
+
+## 함수 선언과 stub
+
+모듈의 함수를 Pascal의 인터페이스로 선언하면, 앱은 데이터를 직접 묶지 않고 함수처럼 부릅니다. 폴더의 이름이 `Picture`이면 선언은 `PictureApi.pas`에 적습니다.
+
+```pascal
+unit PictureApi;
+
+interface
+
+uses
+  SysUtils;
+
+type
+  IPicture = interface
+    function Thumbnail(const Photo: TBytes; Size: Integer = 200): TBytes;
+  end;
+
+implementation
+
+end.
+```
+
+`build/MisihiNano stub modules/Picture/PictureApi.pas`가 유닛 두 개를 만들고 `module.json`의 `functions`에 `IPicture.Thumbnail`을 적습니다. 아띠 스튜디오는 빌드할 때마다 같은 일을 하고, 터미널에서는 `arti stub`도 됩니다. 만들어진 유닛은 고치지 말고 커밋합니다.
+
+| 유닛 | 쓰는 곳 |
+| --- | --- |
+| `PictureStub` | 앱. `Picture.Thumbnail(Photo, 120)`으로 부릅니다. 배포한 이름이 `module.json`의 `name`과 다르면 `Picture('thumbs')`처럼 적습니다. |
+| `PictureServe` | 모듈. 인터페이스를 구현한 클래스를 `ProvidePicture(TPicture.Create)`로 건네고 `Serve`를 부릅니다. |
+
+- **형식**: 정수, `Boolean`, `AnsiChar`, `Single`, `Double`, `Currency`, `TDateTime`, `string`, `UTF8String`, `RawByteString`, `TBytes`와, 선언에 함께 적은 열거형, 레코드, 동적 배열(`TArray<>`도)을 씁니다. `var`와 `out`도 됩니다. 클래스, 포인터, `Variant`, 다른 유닛의 형식은 쓸 수 없고 줄 번호와 함께 오류가 납니다.
+- **글자**: `string`은 바이트 그대로 오갑니다. 앱과 모듈 모두 UTF-8을 씁니다.
+- **확인 값**: 선언의 모양에서 계산한 값이 두 유닛에 같이 들어갑니다. 함수나 매개변수의 이름, 순서, 형식이 달라지면 값도 달라집니다. 값이 다른 호출은 함수를 실행하지 않고 `EModuleFailed`로 끝나고, 값이 다른 모듈로는 [핫스왑](#모듈-핫스왑)할 수 없습니다.
+- 모듈의 함수가 낸 예외는 앱에서 `EModuleFailed`가 됩니다.
+- `Provide`로 이름을 붙인 함수와 함께 쓸 수 있습니다. 선언한 함수는 `check`에 적을 수 없습니다.
+- stub으로 부르면 [진행률](#모듈의-진행률)은 받지 못합니다.
 
 ## 모듈의 진행률
 
@@ -169,6 +207,8 @@ build/MisihiServe settings.json    # 모듈을 띄우고 요청을 받습니다
 2. 새 호출과 기다리던 호출을 새 버전으로 보냅니다.
 3. 옛 버전의 VM은 하던 호출을 마치면 꺼집니다.
 
+[선언](#함수-선언과-stub)이 조금이라도 다른 모듈은 `EModuleOther`로 거절합니다. 앱의 stub과 맞지 않기 때문입니다. 앱을 새 stub으로 다시 빌드해 함께 배포하세요.
+
 아띠 스튜디오의 배치 다이어그램에서 **Hot Swap**을 누르면 배포한 앱의 모듈도 이렇게 바뀝니다. `Misihi.Modules`가 새 폴더를 1초 안에 알아채고 파일이나 설정이 달라진 모듈만 바꿉니다. 하나라도 뜨지 않으면 모두 옛 버전으로 돌아갑니다. 앱에서 할 일은 없습니다.
 
 모듈이 메모리에 둔 값은 새 버전으로 이어지지 않습니다. 바꾸는 동안에는 두 버전의 VM이 함께 메모리를 씁니다. 모듈 파일은 복사해 두고 쓰므로 같은 폴더에 새 버전을 덮어써도 됩니다.
@@ -187,6 +227,7 @@ end;
 | 예외 | 뜻 |
 | --- | --- |
 | `EModuleFailed` | 모듈의 함수가 예외를 냈습니다. 모듈은 계속 쓸 수 있습니다. |
+| `EModuleOther` | 핫스왑하려는 모듈의 선언이 쓰던 것과 다릅니다. 쓰던 모듈이 계속 일합니다. |
 | `EModuleGone` | 메모리 오류 등으로 VM이 꺼졌습니다. 커널이 남긴 이유가 함께 나옵니다. |
 | `EModuleTimeout` | 정한 시간(밀리초)을 넘겨 VM을 껐습니다. |
 | `EModuleBusy` | 시간 안에 빈 VM이 없었습니다. 함수를 시작하지 않았으므로 다시 불러도 됩니다. 풀에서만 납니다. |

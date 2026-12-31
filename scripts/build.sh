@@ -1,7 +1,7 @@
 #!/bin/sh
-# Compiles the programs MisihiNano and MisihiServe, and the modules Picture and Upload.
+# Compiles the programs MisihiNano and MisihiServe, and the modules Picture, Upload and Album.
 # Usage: scripts/build.sh [x86_64] [aarch64]     without a name: both processors
-# build/modules/Picture is a folder that Misihi.Pool takes, and build/modules/Upload another one.
+# build/modules/Picture is a folder that Misihi.Pool takes. Album is for the tests of stubs.
 # FPC_A64 is the directory of a cross compiler for aarch64-linux.
 set -e
 cd "$(dirname "$0")/.."
@@ -9,31 +9,39 @@ mkdir -p build/host
 fpc -Mdelphi -Fcutf8 -O2 -gl -vew -vm4104,4105,5024 -Fuhost -FUbuild/host -FEbuild MisihiNano.dpr
 fpc -Mdelphi -Fcutf8 -O2 -gl -vew -vm4104,4105,5024 -Fuhost -FUbuild/host -FEbuild host/MisihiServe.dpr
 [ $# -gt 0 ] || set -- x86_64 aarch64
-for NAME in Picture Upload; do
-  mkdir -p "build/modules/$NAME"
-  cp "modules/$NAME.json" "build/modules/$NAME/module.json"
-done
-for CPU in "$@"; do
-  OUT=build/$CPU
-  mkdir -p "$OUT"
-  case $CPU in
-    x86_64)
-      as --64 -o "$OUT/boot_x86_64.o" src/boot_x86_64.S
-      for NAME in Picture Upload; do
-        fpc -O2 -XX -Xs -vew "-Fo$OUT" -Fusrc -Fisrc "-FU$OUT" "-FE$OUT" "modules/$NAME.dpr"
-        cp "$OUT/$NAME" "build/modules/$NAME/$NAME"
-      done
-      ;;
-    aarch64)
-      aarch64-linux-gnu-as -o "$OUT/boot_aarch64.o" src/boot_aarch64.S
-      LIB=${FPC_A64:-/opt/fpc-a64}/lib/fpc/3.2.4
-      for NAME in Picture Upload; do
+CPUS=$*
+
+# Usage: module <source> <file with its settings> [<option of the compiler> ...]
+module() {
+  SOURCE=$1
+  NAME=$(basename "$SOURCE" .dpr)
+  FOLDER=build/modules/$NAME
+  mkdir -p "$FOLDER"
+  cp "$2" "$FOLDER/module.json"
+  shift 2
+  for CPU in $CPUS; do
+    OUT=build/$CPU
+    mkdir -p "$OUT"
+    case $CPU in
+      x86_64)
+        as --64 -o "$OUT/boot_x86_64.o" src/boot_x86_64.S
+        fpc -O2 -XX -Xs -vew "-Fo$OUT" -Fusrc -Fushared -Fisrc "-FU$OUT" "-FE$OUT" "$@" "$SOURCE"
+        cp "$OUT/$NAME" "$FOLDER/$NAME"
+        ;;
+      aarch64)
+        aarch64-linux-gnu-as -o "$OUT/boot_aarch64.o" src/boot_aarch64.S
+        LIB=${FPC_A64:-/opt/fpc-a64}/lib/fpc/3.2.4
         "$LIB/ppcrossa64" -n -Tlinux -XPaarch64-linux-gnu- "-Fu$LIB/units/aarch64-linux/*" \
-          -O2 -XX -Xs -vew "-Fo$OUT" -Fusrc -Fisrc "-FU$OUT" "-FE$OUT" "modules/$NAME.dpr"
+          -O2 -XX -Xs -vew "-Fo$OUT" -Fusrc -Fushared -Fisrc "-FU$OUT" "-FE$OUT" "$@" "$SOURCE"
         build/MisihiNano image "$OUT/$NAME" "$OUT/$NAME.img"
-        cp "$OUT/$NAME.img" "build/modules/$NAME/$NAME.img"
-      done
-      ;;
-    *) echo "Unknown processor: $CPU" >&2; exit 2 ;;
-  esac
-done
+        cp "$OUT/$NAME.img" "$FOLDER/$NAME.img"
+        ;;
+      *) echo "Unknown processor: $CPU" >&2; exit 2 ;;
+    esac
+  done
+}
+
+module modules/Picture.dpr modules/Picture.json
+module modules/Upload.dpr modules/Upload.json
+build/MisihiNano stub tests/Album/AlbumApi.pas
+module tests/Album/Album.dpr tests/Album/module.json -Mdelphi -Fcutf8 -vm4104,4105,5024 -Futests/Album
