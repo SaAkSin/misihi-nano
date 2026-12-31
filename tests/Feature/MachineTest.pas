@@ -32,9 +32,13 @@ type
     procedure TestStackOverflowEndsTheMachine;
     procedure TestTimeoutEndsTheMachine;
     procedure TestWaitingTakesNoProcessor;
+    procedure TestEndsWithTheProgram;
   end;
 
 implementation
+
+type
+  TOpenMachine = class(TMachine);
 
 const
   ModuleFiles: array[TModuleCpu] of string =
@@ -403,6 +407,26 @@ begin
     Sleep(1000);
     Time := ProcessorTime(FMachine.ProcessId) - Before;
     CheckTrue(Time <= 50, Format('%s: %d ms', [CpuNames[Cpu], Time]));
+  end;
+end;
+
+{ Otherwise machines would stay after a crash of the program that started them. }
+procedure TMachineTest.TestEndsWithTheProgram;
+var
+  Cpu: TModuleCpu;
+  Limit: QWord;
+begin
+  for Cpu := Low(TModuleCpu) to High(TModuleCpu) do
+  begin
+    Start(Cpu);
+    FMachine.Call('echo');
+    Sleep(100);
+    CheckTrue(FMachine.Running, CpuNames[Cpu]);
+    TOpenMachine(FMachine).CloseChannel;
+    Limit := GetTickCount64 + 3000;
+    while FMachine.Running and (GetTickCount64 < Limit) do
+      Sleep(5);
+    CheckFalse(FMachine.Running, CpuNames[Cpu] + ' still runs.');
   end;
 end;
 

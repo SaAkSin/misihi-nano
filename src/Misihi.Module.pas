@@ -15,6 +15,8 @@ uses
 type
   TModuleFunction = function(const Data: RawByteString): RawByteString;
 
+{ Names that start with misihi. are for the host: misihi.functions answers with the names
+  of all functions, one on each line. }
 procedure Provide(const Name: string; Func: TModuleFunction);
 { Answers until the caller goes }
 procedure Serve;
@@ -71,6 +73,16 @@ function Call(const Name: string; const Data: RawByteString): RawByteString;
 var
   I: Integer;
 begin
+  if Name = 'misihi.functions' then
+  begin
+    Result := '';
+    for I := 0 to High(Names) do
+    begin
+      if I > 0 then Result := Result + #10;
+      Result := Result + Names[I];
+    end;
+    Exit;
+  end;
   for I := 0 to High(Names) do
     if Names[I] = Name then Exit(Funcs[I](Data));
   raise Exception.Create('There is no function ' + Name + '.');

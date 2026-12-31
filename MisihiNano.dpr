@@ -4,15 +4,19 @@ program MisihiNano;
 {$APPTYPE CONSOLE}
 
 uses
+  {$ifdef UNIX}cthreads,{$endif}
   SysUtils,
   Misihi.Image in 'host/Misihi.Image.pas',
-  Misihi.Machine in 'host/Misihi.Machine.pas';
+  Misihi.Machine in 'host/Misihi.Machine.pas',
+  Misihi.Settings in 'host/Misihi.Settings.pas',
+  Misihi.Pool in 'host/Misihi.Pool.pas';
 
 procedure Usage;
 begin
   WriteLn('MisihiNano call <module> <function> [<file with the data> [<file for the answer>]]');
   WriteLn('MisihiNano thumbnail <module> <picture> <new JPEG file> [<longest side>]');
   WriteLn('MisihiNano bench <module> [<picture>]');
+  WriteLn('MisihiNano check <folder of a module> [<settings as JSON>]');
   WriteLn('MisihiNano image <ELF file for ARM64> <module>');
   WriteLn('MISIHI_ACCELERATOR=hvf uses the hypervisor of a Mac for modules of its processor.');
   Halt(2);
@@ -100,6 +104,23 @@ begin
   end;
 end;
 
+{ Starts the module like an application does. For a look before it is used }
+procedure Check(const Folder, Changes: string);
+var
+  Pool: TModulePool;
+  Settings: TModuleSettings;
+begin
+  Settings := LoadModule(Folder, Changes);
+  Pool := TModulePool.Create(Folder, Changes);
+  try
+    WriteLn(Format('%s %s (%s) works.', [Settings.Name, Settings.Version, CpuNames[Settings.Cpu]]));
+    WriteLn(Format('memory %d MB, timeout %d ms, warm %d, max %d, calls %d', [Settings.Memory,
+      Settings.Timeout, Settings.Warm, Settings.Max, Settings.Calls]));
+  finally
+    Pool.Free;
+  end;
+end;
+
 var
   Data, Answer: RawByteString;
   Side: Integer;
@@ -109,6 +130,8 @@ begin
       SaveBytes(ParamStr(3), Arm64Image(LoadBytes(ParamStr(2))))
     else if (ParamStr(1) = 'bench') and (ParamCount in [2, 3]) then
       Bench(ParamStr(2), ParamStr(3))
+    else if (ParamStr(1) = 'check') and (ParamCount in [2, 3]) then
+      Check(ParamStr(2), ParamStr(3))
     else if (ParamStr(1) = 'thumbnail') and (ParamCount in [4, 5]) then
     begin
       Side := StrToIntDef(ParamStr(5), 320);

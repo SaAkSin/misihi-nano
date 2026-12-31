@@ -8,7 +8,7 @@ Pascal 모듈 하나를 운영체제 없이 작은 VM으로 부팅합니다. [To
 | --- | --- |
 | `src` | VM 안에서 도는 커널(`Misihi.Kernel`)과 모듈이 쓰는 유닛(`Misihi.Module`) |
 | `modules` | 모듈. `Picture`는 사진의 썸네일을 만듭니다. |
-| `host` | 앱이 쓰는 유닛. `Misihi.Machine`이 모듈을 띄우고 부릅니다. |
+| `host` | 앱이 쓰는 유닛. `Misihi.Pool`은 모듈을 미리 띄워 두고 새 버전으로 핫스왑합니다. `Misihi.Machine`은 VM 하나를 다룹니다. |
 | `MisihiNano.dpr` | 터미널에서 모듈을 부르는 프로그램. 아띠 스튜디오로 여는 프로젝트입니다. |
 | `tests` | `Unit`과 `Feature`의 DUnit 시험 |
 
@@ -33,7 +33,42 @@ build/MisihiNano thumbnail build/x86_64/Picture 사진.jpg 작은사진.jpg
 build/MisihiNano call build/aarch64/Picture.img about
 ```
 
-앱에서는 이렇게 부릅니다.
+앱에서는 모듈의 폴더로 풀을 만들고, 여러 스레드에서 부릅니다. 프로그램의 첫 유닛은 `cthreads`여야 합니다.
+
+```pascal
+Pool := TModulePool.Create('build/modules/Picture', '{"memory": 256, "timeout": 5000, "warm": 2}');
+Answer := Pool.Call('thumbnail', Data);
+Pool.HotSwap('새 버전의 폴더');
+```
+
+## 모듈의 폴더와 설정
+
+폴더에는 CPU별 모듈 파일과 `module.json`이 있습니다. 예는 [modules/Picture.json](modules/Picture.json)입니다. 아래 표의 값은 실행하는 쪽에서 JSON으로 바꿀 수 있습니다. 모르는 이름이나 틀린 값은 오류가 됩니다.
+
+| 이름 | 뜻 | 정하지 않으면 |
+| --- | --- | --- |
+| `memory` | VM 하나의 메모리(MB) | 128 |
+| `timeout` | 호출의 시간 제한(밀리초). 빈 VM을 기다린 시간도 들어갑니다. | 10000 |
+| `warm` | 미리 띄워 둘 VM의 수 | 1 |
+| `max` | 동시에 띄울 VM의 수. `warm`보다 작으면 `warm`과 같습니다. | 4 |
+| `calls` | VM 하나를 이만큼 부른 뒤 새것으로 바꿉니다. 0이면 바꾸지 않습니다. | 0 |
+| `accelerator` | `hvf`, `kvm` 또는 빈 값(에뮬레이션) | `MISIHI_ACCELERATOR` |
+
+`name`, `version`, `files`, `functions`는 꼭 적습니다. `functions`에 없는 함수는 부를 수 없습니다. `check`에 함수를 적으면 VM을 쓰기 전에 빈 데이터로 불러 봅니다.
+
+배포하기 전에 `build/MisihiNano check <폴더> [설정]`으로 모듈이 뜨는지 볼 수 있습니다.
+
+## 모듈 핫스왑
+
+`HotSwap`은 앱을 끄지 않고 모듈을 새 버전으로 바꿉니다. 같은 폴더에 다른 설정만 주어도 됩니다.
+
+1. 새 버전의 VM을 `warm`만큼 띄우고 `functions`와 `check`를 확인합니다. 실패하면 예외가 나고 쓰던 버전이 계속 일합니다.
+2. 새 호출과 기다리던 호출을 새 버전으로 보냅니다.
+3. 옛 버전의 VM은 하던 호출을 마치면 꺼집니다.
+
+모듈이 메모리에 둔 값은 새 버전으로 이어지지 않습니다. 바꾸는 동안에는 두 버전의 VM이 함께 메모리를 씁니다. 모듈 파일은 복사해 두고 쓰므로 같은 폴더에 새 버전을 덮어써도 됩니다.
+
+## VM 하나만 쓰기
 
 ```pascal
 Machine := TMachine.Create('build/x86_64/Picture');
@@ -49,6 +84,9 @@ end;
 | `EModuleFailed` | 모듈의 함수가 예외를 냈습니다. 모듈은 계속 쓸 수 있습니다. |
 | `EModuleGone` | 메모리 오류 등으로 VM이 꺼졌습니다. 커널이 남긴 이유가 함께 나옵니다. |
 | `EModuleTimeout` | 정한 시간(밀리초)을 넘겨 VM을 껐습니다. |
+| `EModuleBusy` | 시간 안에 빈 VM이 없었습니다. 함수를 시작하지 않았으므로 다시 불러도 됩니다. 풀에서만 납니다. |
+
+풀은 꺼진 VM을 새것으로 채우지만, 같은 호출을 저절로 다시 하지는 않습니다.
 
 리눅스에서 `TModuleProcess`를 쓰면 같은 x86-64 모듈을 VM 없이 프로세스로 띄웁니다. 모듈의 오류를 찾을 때 씁니다.
 
@@ -75,7 +113,7 @@ ARTI_STUDIO=<아띠 스튜디오의 폴더> tests/run.sh
 - KVM과 Firecracker에서는 실행하지 않았습니다. x86-64 커널은 KVM의 시계를 아직 읽지 못합니다.
 - 모듈은 리눅스에서만 빌드합니다. 다른 컴퓨터에서는 만든 파일을 `build`의 같은 자리에 복사합니다.
 - `Misihi.Machine`은 유닉스 소켓을 써서 윈도우즈에서 컴파일되지 않습니다.
-- VM을 미리 띄워 두기와 새 버전으로 바꾸기는 없습니다.
+- 앱이 갑자기 꺼지면 기다리던 VM도 스스로 꺼집니다. 다만 그때 끝나지 않는 함수를 돌던 VM은 남고, 임시 폴더의 `misihi-*`도 남습니다.
 
 ## 라이선스
 
