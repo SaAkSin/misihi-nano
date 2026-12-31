@@ -34,7 +34,8 @@ type
     FClosing: Boolean;
     procedure ReadSettings(const Text: string);
     function FindKey(const Name: string; out Key: RawByteString): Boolean;
-    function Answer(const Client: string; const Request: RawByteString): RawByteString;
+    function Answer(const Client: string; const Request: RawByteString;
+      Progress: TModuleProgress): RawByteString;
     procedure Enter(Thread: TThread);
     procedure Leave(Thread: TThread; Known: Boolean);
     procedure Arrived(Socket: Integer);
@@ -90,6 +91,9 @@ type
     { Set while it may be used. The lock of the server is for it. }
     FChannel: TTlsChannel;
     procedure Serve;
+    { Sends all of it. See Serve }
+    procedure Send(const Text: RawByteString);
+    procedure Progress(Percent: Integer);
   protected
     procedure Execute; override;
   end;
@@ -159,6 +163,27 @@ begin
   end;
 end;
 
+procedure TConnectionThread.Send(const Text: RawByteString);
+var
+  At_, N: SizeInt;
+begin
+  At_ := 1;
+  while At_ <= Length(Text) do
+  begin
+    N := Length(Text) - At_ + 1;
+    if N > Block then
+      N := Block;
+    FChannel.Send(@Text[At_], N, GetTickCount64 + StallTime);
+    Inc(At_, N);
+  end;
+end;
+
+{ When the caller has gone, the exception ends the function, which nobody needs any more. }
+procedure TConnectionThread.Progress(Percent: Integer);
+begin
+  Send(Bytes4(2) + AnsiChar(akProgress) + AnsiChar(Percent));
+end;
+
 procedure TConnectionThread.Serve;
 var
   Size: LongWord;
@@ -166,7 +191,7 @@ var
   Since: QWord;
 
   { The limit is for each part, so large messages may take long, but nobody can just wait. }
-  procedure Move_(P: PByte; Count: SizeInt; Sends: Boolean);
+  procedure Receive(P: PByte; Count: SizeInt);
   var
     N: SizeInt;
   begin
@@ -175,10 +200,7 @@ var
       N := Block;
       if Count < N then
         N := Count;
-      if Sends then
-        FChannel.Send(P, N, GetTickCount64 + StallTime)
-      else
-        FChannel.Receive(P, N, GetTickCount64 + StallTime);
+      FChannel.Receive(P, N, GetTickCount64 + StallTime);
       Inc(P, N);
       Dec(Count, N);
     end;
@@ -213,11 +235,11 @@ begin
       if GetTickCount64 - Since >= IdleTime then Exit;
       Continue;
     end;
-    Move_(@Size, 4, False);
+    Receive(@Size, 4);
     Size := LEtoN(Size);
     if (Size < 1) or (Size > MaxMessage) then Exit;
     SetLength(Request, Size);
-    Move_(@Request[1], Size, False);
+    Receive(@Request[1], Size);
     FServer.FLock.Enter;
     { A call that has not begun can be made again somewhere else. }
     if FServer.FClosing then
@@ -229,10 +251,10 @@ begin
     Inc(FServer.FWorking);
     FServer.FLock.Leave;
     try
-      Reply := FServer.Answer(FChannel.Name, Request);
+      Reply := FServer.Answer(FChannel.Name, Request, Progress);
       Request := '';
       Reply := Bytes4(Length(Reply)) + Reply;
-      Move_(@Reply[1], Length(Reply), True);
+      Send(Reply);
       Reply := '';
     finally
       FServer.FLock.Enter;
@@ -435,7 +457,8 @@ begin
     Key := TClient(FClients.Objects[I]).Key;
 end;
 
-function TModuleServer.Answer(const Client: string; const Request: RawByteString): RawByteString;
+function TModuleServer.Answer(const Client: string; const Request: RawByteString;
+  Progress: TModuleProgress): RawByteString;
 var
   At_: Integer;
   Time: LongWord;
@@ -461,9 +484,11 @@ var
 
 begin
   try
-    if Ord(Request[1]) <> CallVersion then
-      raise EModule.CreateFmt('The server only knows calls of version %d. Bring both sides to the same misihi-nano.',
-        [CallVersion]);
+    if Ord(Request[1]) = CallVersion then
+      Progress := nil
+    else if Ord(Request[1]) <> ProgressVersion then
+      raise EModule.CreateFmt('The server only knows calls up to version %d. Bring both sides to the same misihi-nano.',
+        [ProgressVersion]);
     if Length(Request) < 5 then
       raise EModule.Create('The call cannot be read.');
     Move(Request[2], Time, 4);
@@ -478,7 +503,7 @@ begin
       Time := 1;
     if Time > 24 * 60 * 60 * 1000 then
       Time := 24 * 60 * 60 * 1000;
-    Result := Said(akAnswer, FModules.Pool(Module).Call(Func, Copy(Request, At_, MaxInt), Time));
+    Result := Said(akAnswer, FModules.Pool(Module).Call(Func, Copy(Request, At_, MaxInt), Time, Progress));
     if Length(Result) > MaxMessage then
       raise EModule.Create('The answer of the module is too large.');
   except
