@@ -8,10 +8,11 @@ Pascal 모듈 하나를 운영체제 없이 작은 VM으로 부팅합니다.
 | --- | --- |
 | `src` | VM 안에서 도는 커널(`Misihi.Kernel`)과 모듈이 쓰는 유닛(`Misihi.Module`) |
 | `modules` | 모듈. `Picture`는 사진의 썸네일을 만들고, `Upload`는 올라온 파일을 검사합니다. |
-| `host` | 앱이 쓰는 유닛. `Misihi.Pool`은 모듈을 미리 띄워 두고 새 버전으로 핫스왑합니다. `Misihi.Machine`은 VM 하나를 다룹니다. `Misihi.Modules`는 앱과 함께 배포한 모듈이나 다른 컴퓨터의 모듈을 이름으로 부릅니다. `MisihiServe.dpr`은 다른 컴퓨터의 앱이 모듈을 부르게 하는 서버 프로그램입니다. |
+| `host` | 앱이 쓰는 유닛. `Misihi.Pool`은 모듈을 미리 띄워 두고 새 버전으로 핫스왑합니다. `Misihi.Machine`은 VM 하나를 다룹니다. `Misihi.Modules`는 앱과 함께 배포한 모듈이나 다른 컴퓨터의 모듈을 이름으로 부릅니다. `Misihi.Callbacks`에는 모듈이 부를 수 있는 앱의 함수를 등록합니다. `MisihiServe.dpr`은 다른 컴퓨터의 앱이 모듈을 부르게 하는 서버 프로그램입니다. |
 | `MisihiNano.dpr` | 터미널에서 모듈을 부르는 프로그램. 아띠 스튜디오로 여는 프로젝트입니다. |
 | `shared` | 앱과 모듈이 함께 쓰는 유닛. `Misihi.Data`는 함수의 값을 데이터로 옮깁니다. |
 | `tools` | `Misihi.Stubs`는 [선언](#함수-선언과-stub)에서 앱과 모듈의 유닛을 만듭니다. |
+| `examples` | `Report`는 [콜백](#모듈에서-앱의-함수-부르기콜백)으로 DB를 조회하는 모듈과 그 앱, 서버입니다. |
 | `tests` | `Unit`과 `Feature`의 DUnit 시험 |
 
 프로젝트의 이름은 misihi-nano이고, 코드의 유닛은 `Misihi.`로 시작합니다. Pascal의 이름에는 `-`를 쓸 수 없습니다.
@@ -168,6 +169,66 @@ end.
 - `Provide`로 이름을 붙인 함수와 함께 쓸 수 있습니다. 선언한 함수는 `check`에 적을 수 없습니다.
 - stub으로 부르면 [진행률](#모듈의-진행률)은 받지 못합니다.
 
+## 모듈에서 앱의 함수 부르기(콜백)
+
+모듈은 네트워크도 파일도 쓸 수 없습니다. DB처럼 바깥에 있는 것이 필요하면, 모듈을 띄운 프로그램에 등록된 함수를 일하는 도중에 부릅니다. 모듈이 다른 컴퓨터에서 돌면 그 컴퓨터의 프로그램이 답하고, 처음에 부른 앱으로는 접속하지 않습니다.
+
+```
+앱 → 모듈(VM) → 등록된 함수 → DB
+```
+
+예제 `examples/Report`는 고객 번호로 주문을 조회합니다. `scripts/build.sh`를 실행한 뒤 `build/example/ReportDemo 17`로 돌려 볼 수 있습니다(SQLite 라이브러리가 필요합니다).
+
+1. 부를 함수를 `OrdersHostApi.pas`에 선언합니다. 이름이 `HostApi`로 끝나면 부르는 쪽과 답하는 쪽이 바뀝니다.
+
+   ```pascal
+   IOrders = interface
+     function Find(CustomerId, Count: Integer): TOrders;
+   end;
+   ```
+
+2. `build/MisihiNano stub`이 모듈의 `OrdersHostStub`과 앱의 `OrdersHostServe`를 만들고, `module.json`의 `callbacks`에 `IOrders.Find`를 적습니다.
+3. 모듈에서는 함수처럼 부릅니다.
+
+   ```pascal
+   for Order in Orders.Find(CustomerId, 1000) do
+   ```
+
+4. 앱에서는 모듈을 처음 부르기 전에 구현을 등록합니다.
+
+   ```pascal
+   ProvideOrders(TOrdersDb.Create('orders.sqlite'));
+   LimitCallback('IOrders.Find', 2000);          // 2초까지
+   AddCallbackInterceptor(TCallbackLog.Create);  // 부를 때마다 한 줄씩 남깁니다
+   ```
+
+선언 없이 바이트로 주고받으려면 앱에서 `RegisterCallback('orders.find', FindOrders)`, 모듈에서 `HostCall('orders.find', Data)`를 씁니다.
+
+**콜백은 VM 밖에서 돕니다.** 모듈이 이상한 값을 보낼 수 있으므로 함수마다 값을 검사하세요. SQL이나 파일 경로를 그대로 받는 함수는 등록하지 마세요. 예제의 모듈은 고객 번호와 개수만 보내고, SQL은 앱에만 있습니다.
+
+모든 콜백은 `TCallbackSession.Run` 한 곳을 지납니다.
+
+- **권한**: 모듈은 `module.json`의 `callbacks`에 있는 것만 부릅니다. 거기에 적힌 것이 앱에 등록되지 않았거나 선언이 서로 다르면 모듈을 띄우지 않습니다. 핫스왑이면 쓰던 모듈이 계속 일합니다.
+- **시간**: 한 번에 5초까지이고, 부른 함수에 남은 시간보다 길 수 없습니다. 넘으면 모듈에 오류로 답합니다. 콜백에 쓴 시간도 모듈의 `timeout`에 들어갑니다. 돌고 있는 콜백을 강제로 멈출 수는 없으므로, DB 조회에도 시간 제한을 거세요. 남은 시간은 `CurrentCallback.Left`입니다.
+- **동시에**: 콜백마다 16개까지 돕니다. 시간을 넘겨 아직 끝나지 않은 것도 셉니다. 더 부르면 바쁘다고 답합니다. 시간과 개수는 `LimitCallback`으로 바꿉니다.
+- **크기**: 보내는 데이터는 1MB, 답은 16MB까지입니다.
+- **오류**: `ECallback`의 메시지만 모듈에 전합니다. 다른 예외에는 서버 이름이나 데이터가 들어 있을 수 있어서 실패했다고만 알립니다. 모듈에서는 `EHostCall`이 됩니다.
+- **끼워 넣기**: `TCallbackInterceptor`를 이어받아 `Before`에서 거절하거나 `After`에서 기록합니다. `After`는 거절된 것까지 모두 받습니다. `TCallbackLog`는 데이터를 뺀 이름, 시간, 크기, 오류의 원인을 표준 출력에 적습니다.
+- **스레드**: 콜백은 매번 새 스레드에서 돌고, 여러 개가 함께 돌 수 있습니다. DB 연결은 부를 때마다 열거나 연결 풀에서 꺼내세요.
+
+콜백 안에서 `CurrentCallback`으로 어느 모듈의 어느 함수가, 어느 앱의 부름으로(`Caller`) 불렀는지 알 수 있습니다. 모듈끼리 서로 부르는 기능은 아직 없어서 `Depth`는 언제나 1입니다.
+
+모듈이 다른 컴퓨터에 있으면 `MisihiServe` 대신 콜백을 등록한 서버 프로그램을 만듭니다. 설정은 `MisihiServe`와 같습니다.
+
+```pascal
+begin
+  ProvideOrders(TOrdersDb.Create('orders.sqlite'));
+  ServeModules;   // Misihi.Serve
+end.
+```
+
+POSA의 패턴으로 보면 요청의 번호는 Asynchronous Completion Token이고, 위의 검사와 기록은 Interceptor입니다. 전문은 `src/Misihi.Module.pas`에 있습니다.
+
 ## 모듈의 진행률
 
 오래 걸리는 함수는 `Report`로 진행률(0부터 100까지)을 알립니다. 늘어날 때만 전합니다.
@@ -198,6 +259,8 @@ Answer := CallModule('upload', 'inspect', Data, ShowProgress);   // procedure Sh
 | `accelerator` | `auto`는 실제 가상화를 쓸 수 있으면 쓰고, 아니면 에뮬레이션으로 돕니다. `kvm`과 `hvf`는 그것만 쓰고, 빈 값은 에뮬레이션입니다. | `auto` |
 
 `name`, `version`, `files`, `functions`는 꼭 적습니다. `functions`에 없는 함수는 부를 수 없습니다. `check`에 함수를 적으면 VM을 쓰기 전에 빈 데이터로 불러 봅니다.
+
+`callbacks`에는 모듈이 부르는 [앱의 함수](#모듈에서-앱의-함수-부르기콜백)를 적습니다. 없으면 아무것도 부를 수 없습니다.
 
 배포하기 전에 `build/MisihiNano check <폴더> [설정]`으로 모듈이 뜨는지 볼 수 있습니다.
 
@@ -319,6 +382,7 @@ ARTI_STUDIO=<아띠 스튜디오의 폴더> tests/run.sh
 
 ## 아직 안 되는 것
 
+- 아띠 스튜디오의 배치 다이어그램은 다른 컴퓨터에 `MisihiServe`만 올립니다. 콜백을 쓰는 서버 프로그램은 직접 빌드해서 올려야 합니다.
 - Firecracker와 ARM64의 KVM에서는 실행하지 않았습니다.
 - 모듈은 리눅스에서만 빌드합니다. 다른 컴퓨터에서는 만든 파일을 `build`의 같은 자리에 복사합니다.
 - 앱이 끊긴 뒤에도 다른 컴퓨터의 함수는 제 시간 제한까지 돕니다.

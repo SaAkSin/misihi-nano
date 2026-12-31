@@ -1,0 +1,9 @@
+{
+  "name": "report",
+  "version": "0.1.0",
+  "files": { "x86_64": "Report", "aarch64": "Report.img" },
+  "functions": ["IReport.Total"],
+  "callbacks": ["IOrders.Find"],
+  "memory": 128,
+  "timeout": 10000
+}

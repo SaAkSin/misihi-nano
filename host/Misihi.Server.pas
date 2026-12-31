@@ -543,7 +543,7 @@ begin
     if Time > 24 * 60 * 60 * 1000 then
       Time := 24 * 60 * 60 * 1000;
     Result := Said(akAnswer, FModules.Pool(Module).Call(Func, Copy(Request, At_, MaxInt), Time, Progress,
-      Source, SourceSize));
+      Source, SourceSize, Client));
     if Length(Result) > MaxMessage then
       raise EModule.Create('The answer of the module is too large.');
   except

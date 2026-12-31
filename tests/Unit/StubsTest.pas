@@ -29,6 +29,8 @@ type
     procedure TestFilesOfOthersStay;
     procedure TestMark;
     procedure TestAnotherTarget;
+    procedure TestCallbacks;
+    procedure TestCallbacksNextToFunctions;
   end;
 
 implementation
@@ -48,7 +50,8 @@ procedure TStubsTest.TearDown;
 var
   Name: string;
 begin
-  for Name in ['PictureApi.pas', 'PictureStub.pas', 'PictureServe.pas', 'module.json', 'OtherApi.pas'] do
+  for Name in ['PictureApi.pas', 'PictureStub.pas', 'PictureServe.pas', 'module.json', 'OtherApi.pas',
+    'OrdersHostApi.pas', 'OrdersHostStub.pas', 'OrdersHostServe.pas', 'ItemsHostApi.pas'] do
     DeleteFile(FFolder + Name);
   RemoveDir(FFolder);
 end;
@@ -316,6 +319,53 @@ begin
   finally
     Declaration.Free;
   end;
+end;
+
+{ The module calls, and the program answers. }
+procedure TStubsTest.TestCallbacks;
+var
+  Text: string;
+begin
+  Check(IsHostDeclaration('modules/OrdersHostApi.pas'));
+  Check(not IsHostDeclaration('modules/OrdersApi.pas'));
+  Check(not IsHostDeclaration('modules/HostApi.pas'), 'a module called Host');
+  SaveBytes(FFolder + 'OrdersHostApi.pas', 'unit OrdersHostApi;'#10'interface'#10'type'#10 +
+    'IOrders = interface function Find(Id: Integer): string; end;'#10'implementation'#10'end.'#10);
+  UpdateStubs(FFolder + 'OrdersHostApi.pas');
+  Text := LoadBytes(FFolder + 'OrdersHostStub.pas');
+  Check(Pos('function Orders: IOrders;', Text) > 0, Text);
+  Check(Pos('Misihi.Module.HostCall(''IOrders.Find'', Out_.Take)', Text) > 0, Text);
+  Check(Pos('Misihi.Module.NeedCallbacks(''misihi.callback=IOrders:', Text) > 0, Text);
+  CheckEquals(0, Pos('FModule_', Text));
+  Text := LoadBytes(FFolder + 'OrdersHostServe.pas');
+  Check(Pos('Misihi.Callbacks.RegisterCallback(''IOrders.Find''', Text) > 0, Text);
+  Check(Pos('Misihi.Callbacks.RegisterCallbackInterface(''misihi.interface=IOrders:', Text) > 0, Text);
+  CheckEquals(0, Pos('Misihi.Module', Text));
+end;
+
+procedure TStubsTest.TestCallbacksNextToFunctions;
+const
+  Orders = 'unit OrdersHostApi;'#10'interface'#10'type'#10'IOrders = interface procedure Find; %send;'#10'implementation'#10'end.'#10;
+
+  function Lists: string;
+  begin
+    Result := LoadBytes(FFolder + 'module.json');
+  end;
+
+begin
+  SaveBytes(FFolder + 'module.json', '{"functions": ["a]", "IPicture.Gone"], "memory": 64}');
+  SaveBytes(FFolder + 'PictureApi.pas', Declared(Plain));
+  SaveBytes(FFolder + 'OrdersHostApi.pas', Format(Orders, ['']));
+  UpdateStubs(FFolder + 'OrdersHostApi.pas');
+  CheckEquals('{"functions": ["a]", "IPicture.Gone"],'#10'  "callbacks": ["IOrders.Find"], "memory": 64}', Lists, 'a new list');
+  UpdateStubs(FFolder + 'PictureApi.pas');
+  CheckEquals('{"functions": ["a]", "IPicture.Thumbnail"],'#10'  "callbacks": ["IOrders.Find"], "memory": 64}', Lists, 'the other one stays');
+  SaveBytes(FFolder + 'module.json', '{"functions": ["a"], "callbacks": ["mail", "IOrders.Gone", "IItems.Get", "INone.Get"]}');
+  SaveBytes(FFolder + 'ItemsHostApi.pas', 'unit ItemsHostApi;');
+  SaveBytes(FFolder + 'OrdersHostApi.pas', Format(Orders, ['procedure Count; ']));
+  UpdateStubs(FFolder + 'OrdersHostApi.pas');
+  CheckEquals('{"functions": ["a"], "callbacks": ["mail", "IItems.Get", "IOrders.Find", "IOrders.Count"]}', Lists,
+    'those of others stay');
 end;
 
 initialization

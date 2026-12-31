@@ -18,8 +18,9 @@
   the identity of the declaration, a hash of all that decides how the bytes are read. The data
   itself is described in Misihi.Data.
 
-  WriteCaller and WriteProvider do not know who is on which side: a target says which unit
-  brings the bytes there. So a module that calls its host needs only another target. *)
+  A module may also call functions of the program that runs it. A declaration for that has a name
+  such as OrdersHostApi.pas, and the sides change: OrdersHostStub.pas is for the module, and
+  OrdersHostServe.pas for the program (see Misihi.Callbacks). *)
 unit Misihi.Stubs;
 
 {$ifdef FPC}{$mode delphi}{$H+}{$endif}
@@ -93,6 +94,8 @@ type
     function Identity: string;
     { What the file of a module has in its data, for Misihi.Pool }
     function Mark: string;
+    { The same in a module that calls them }
+    function CallbackMark: string;
     { The name for calls: IPicture.Thumbnail }
     function WireName(Method: TStubMethod): string;
   end;
@@ -122,17 +125,32 @@ type
     UnitName: string;
     { WriteCaller: that function }
     CallName: string;
+    { WriteCaller: the procedure that takes the mark of the callbacks. '' for calls to modules, which
+      also have the name of the module as the first parameter }
+    NeedName: string;
+    { WriteProvider: '' means Provide and ProvideInterface }
+    ProvideName, InterfaceName: string;
   end;
 
 const
   { An application calls a module }
-  ModuleCaller: TStubTarget = (UnitName: 'Misihi.Modules'; CallName: 'CallModule');
+  ModuleCaller: TStubTarget = (UnitName: 'Misihi.Modules'; CallName: 'CallModule';
+    NeedName: ''; ProvideName: ''; InterfaceName: '');
   { A module answers }
-  ModuleProvider: TStubTarget = (UnitName: 'Misihi.Module'; CallName: '');
+  ModuleProvider: TStubTarget = (UnitName: 'Misihi.Module'; CallName: '';
+    NeedName: ''; ProvideName: 'Provide'; InterfaceName: 'ProvideInterface');
+  { A module calls the program that runs it }
+  HostCaller: TStubTarget = (UnitName: 'Misihi.Module'; CallName: 'HostCall';
+    NeedName: 'NeedCallbacks'; ProvideName: ''; InterfaceName: '');
+  { That program answers }
+  HostProvider: TStubTarget = (UnitName: 'Misihi.Callbacks'; CallName: '';
+    NeedName: ''; ProvideName: 'RegisterCallback'; InterfaceName: 'RegisterCallbackInterface');
   { What the names of the three units end with }
   ApiSuffix = 'Api';
   StubSuffix = 'Stub';
   ServeSuffix = 'Serve';
+  { What comes before them when the module calls the program }
+  HostSuffix = 'Host';
 
 { The source of a unit. ModuleName is the name that calls go to when the application gives none.
   '' takes the name of the interface. }
@@ -141,12 +159,14 @@ function WriteCaller(Declaration: TDeclaration; const UnitName: string; const Ta
 function WriteProvider(Declaration: TDeclaration; const UnitName: string; const Target: TStubTarget): string;
 
 { Makes both units next to a declaration such as PictureApi.pas, and brings the functions in
-  module.json up to date when there is one. Files that are right already stay as they are.
+  module.json up to date when there is one, or the callbacks for a name such as OrdersHostApi.pas. Files that are right already stay as they are.
   Changed gets the names of the others. Nothing is written after an error. }
 procedure UpdateStubs(const DeclarationFile: string; Changed: TStrings = nil);
 { The declaration that a unit such as PictureStub.pas or PictureServe.pas is made from. '' if
   there is none next to it, or if somebody else wrote the unit }
 function DeclarationOf(const UnitFile: string): string;
+{ Whether the module calls, and the program answers: OrdersHostApi.pas }
+function IsHostDeclaration(const DeclarationFile: string): Boolean;
 { The declarations in the folder of a module }
 procedure FindDeclarations(const Folder: string; List: TStrings);
 
@@ -331,6 +351,11 @@ end;
 function TStubInterface.Mark: string;
 begin
   Result := 'misihi.interface=' + Name + ':' + Identity + ';';
+end;
+
+function TStubInterface.CallbackMark: string;
+begin
+  Result := 'misihi.callback=' + Name + ':' + Identity + ';';
 end;
 
 function TStubInterface.WireName(Method: TStubMethod): string;
@@ -1073,8 +1098,16 @@ begin
       Default_ := ModuleName;
       if Default_ = '' then
         Default_ := LowerCase(Item.ShortName);
-      W.Line('{ Each function is a call. Any number of threads may call. }');
-      W.Line(Format('function %s(const Module_: string = %s): %s;', [Item.ShortName, QuotedStr(Default_), Item.Name]));
+      if Target.NeedName <> '' then
+      begin
+        W.Line('{ Each function is a call to the program that runs the module. It raises EHostCall. }');
+        W.Line(Format('function %s: %s;', [Item.ShortName, Item.Name]));
+      end
+      else
+      begin
+        W.Line('{ Each function is a call. Any number of threads may call. }');
+        W.Line(Format('function %s(const Module_: string = %s): %s;', [Item.ShortName, QuotedStr(Default_), Item.Name]));
+      end;
       for J := 0 to Item.Methods.Count - 1 do
       begin
         Method := TStubMethod(Item.Methods[J]);
@@ -1099,8 +1132,11 @@ begin
     begin
       Item := Declaration[I];
       W.Line(Format('  T%sStub_ = class(TInterfacedObject, %s)', [Item.ShortName, Item.Name]));
-      W.Line('  private');
-      W.Line('    FModule_: string;');
+      if Target.NeedName = '' then
+      begin
+        W.Line('  private');
+        W.Line('    FModule_: string;');
+      end;
       W.Line('  public');
       for J := 0 to Item.Methods.Count - 1 do
         W.Line('    ' + TStubMethod(Item.Methods[J]).Heading + ';');
@@ -1130,7 +1166,10 @@ begin
           if Param.Mode <> pmOut then
             W.Line('  ' + W.PutText(Param.ValueType, Param.Name));
         end;
-        Call := Format('%s.%s(FModule_, %s, Out_.Take)', [Target.UnitName, Target.CallName,
+        Call := 'FModule_, ';
+        if Target.NeedName <> '' then
+          Call := '';
+        Call := Format('%s.%s(%s%s, Out_.Take)', [Target.UnitName, Target.CallName, Call,
           QuotedStr(Item.WireName(Method))]);
         W.Line('  In_.Start(' + Call + ');');
         if Method.Answer <> nil then
@@ -1145,6 +1184,17 @@ begin
         W.Line('  In_.Done;');
         W.Line('end;');
         W.Line;
+      end;
+      if Target.NeedName <> '' then
+      begin
+        W.Line(Format('function %s: %s;', [Item.ShortName, Item.Name]));
+        W.Line('begin');
+        W.Line('  { The program that runs the module looks for this text in its file. }');
+        W.Line(Format('  %s.%s(%s);', [Target.UnitName, Target.NeedName, QuotedStr(Item.CallbackMark)]));
+        W.Line('  Result := ' + ClassName + '.Create;');
+        W.Line('end;');
+        W.Line;
+        Continue;
       end;
       W.Line(Format('function %s(const Module_: string): %s;', [Item.ShortName, Item.Name]));
       W.Line('var');
@@ -1169,7 +1219,7 @@ var
   Item: TStubInterface;
   Method: TStubMethod;
   Param: TStubParam;
-  Call: string;
+  Call, ProvideName, InterfaceName: string;
   I, J, K: Integer;
 
   { A function of the unit, for a method }
@@ -1179,6 +1229,12 @@ var
   end;
 
 begin
+  ProvideName := Target.ProvideName;
+  if ProvideName = '' then
+    ProvideName := 'Provide';
+  InterfaceName := Target.InterfaceName;
+  if InterfaceName = '' then
+    InterfaceName := 'ProvideInterface';
   W := TWriter.Create;
   try
     W.Start(Declaration, UnitName, Target.UnitName);
@@ -1263,12 +1319,13 @@ begin
       W.Line(Format('procedure Provide%s(Target_: %s);', [Item.ShortName, Item.Name]));
       W.Line('begin');
       W.Line(Format('  %sTarget_ := Target_;', [Item.ShortName]));
-      W.Line('  { A hot swap looks for this text in the file of the module. }');
-      W.Line(Format('  %s.ProvideInterface(%s);', [Target.UnitName, QuotedStr(Item.Mark)]));
+      if Target.UnitName = ModuleProvider.UnitName then
+        W.Line('  { A hot swap looks for this text in the file of the module. }');
+      W.Line(Format('  %s.%s(%s);', [Target.UnitName, InterfaceName, QuotedStr(Item.Mark)]));
       for J := 0 to Item.Methods.Count - 1 do
       begin
         Method := TStubMethod(Item.Methods[J]);
-        W.Line(Format('  %s.Provide(%s, %s);', [Target.UnitName, QuotedStr(Item.WireName(Method)), FunctionName]));
+        W.Line(Format('  %s.%s(%s, %s);', [Target.UnitName, ProvideName, QuotedStr(Item.WireName(Method)), FunctionName]));
       end;
       W.Line('end;');
       W.Line;
@@ -1295,6 +1352,11 @@ end;
 function IsMade(const FileName: string): Boolean;
 begin
   Result := Copy(ReadFile(FileName), 1, Length(Header)) = Header;
+end;
+
+function IsHostDeclaration(const DeclarationFile: string): Boolean;
+begin
+  Result := BaseOf(DeclarationFile, HostSuffix + ApiSuffix) <> '';
 end;
 
 function DeclarationOf(const UnitFile: string): string;
@@ -1330,14 +1392,14 @@ begin
 end;
 
 { The text of module.json with the functions of the declaration instead of those of the last
-  one. Everything else stays as somebody wrote it. ModuleName is what the file says. }
+  one, or with the callbacks if the program answers them. Everything else stays as somebody wrote it. ModuleName is what the file says. }
 function UpdateManifest(Declaration: TDeclaration; const FileName: string; const Text: RawByteString;
   out ModuleName: string): RawByteString;
 var
   Data, List: TJSONData;
   Names, Old: TStringList;
   I, J, From: Integer;
-  New, Check: string;
+  New, Check, Key, Suffix: string;
   Kept: Boolean;
 
   { The place behind the text in quotes that begins at Place }
@@ -1353,8 +1415,20 @@ var
     Inc(Result);
   end;
 
+  { The place behind the ] of the list that begins at Place }
+  function AfterList(Place: Integer): Integer;
+  begin
+    Result := Place;
+    while (Result <= Length(Text)) and (Text[Result] <> ']') do
+      if Text[Result] = '"' then
+        Result := AfterText(Result)
+      else
+        Inc(Result);
+    Inc(Result);
+  end;
+
   { The place of the [ after the key of the outer object. The text is JSON, which was read before. }
-  function FindList: Integer;
+  function FindList(const ListKey: string): Integer;
   var
     Depth, After: Integer;
   begin
@@ -1368,7 +1442,7 @@ var
         '"':
           begin
             After := AfterText(Result);
-            if (Depth = 1) and (Copy(Text, Result, After - Result) = '"functions"') then
+            if (Depth = 1) and (Copy(Text, Result, After - Result) = '"' + ListKey + '"') then
             begin
               Result := After;
               while (Result <= Length(Text)) and (Text[Result] in [#1..' ', ':']) do Inc(Result);
@@ -1384,6 +1458,13 @@ var
   end;
 
 begin
+  Key := 'functions';
+  Suffix := ApiSuffix;
+  if IsHostDeclaration(Declaration.FileName) then
+  begin
+    Key := 'callbacks';
+    Suffix := HostSuffix + ApiSuffix;
+  end;
   Result := Text;
   Data := nil;
   Names := TStringList.Create;
@@ -1399,24 +1480,27 @@ begin
     if not (Data is TJSONObject) then
       raise EStubError.Create(FileName, 0, 'It has to be an object.');
     ModuleName := TJSONObject(Data).Get('name', '');
-    List := TJSONObject(Data).Find('functions', jtArray);
-    if List = nil then
+    if TJSONObject(Data).Find('functions', jtArray) = nil then
       raise EStubError.Create(FileName, 0, 'It has no list of functions.');
-    for I := 0 to List.Count - 1 do
-    begin
-      if List.Items[I].JSONType <> jtString then
-        raise EStubError.Create(FileName, 0, 'functions has to be a list of names.');
-      Old.Add(List.Items[I].AsString);
-      if not IsWireName(Old[I]) then
-        Names.Add(Old[I]);
-    end;
+    List := TJSONObject(Data).Find(Key);
+    if (List <> nil) and (List.JSONType <> jtArray) then
+      raise EStubError.Create(FileName, 0, Key + ' has to be a list of names.');
+    if List <> nil then
+      for I := 0 to List.Count - 1 do
+      begin
+        if List.Items[I].JSONType <> jtString then
+          raise EStubError.Create(FileName, 0, Key + ' has to be a list of names.');
+        Old.Add(List.Items[I].AsString);
+        if not IsWireName(Old[I]) then
+          Names.Add(Old[I]);
+      end;
     { The functions of other declarations in the folder stay. }
     for I := 0 to Old.Count - 1 do
     begin
       if not IsWireName(Old[I]) then Continue;
       Kept := False;
-      if FileExists(ExtractFilePath(FileName) + Copy(Old[I], 2, Pos('.', Old[I]) - 2) + ApiSuffix + '.pas') and
-        not SameText(Copy(Old[I], 2, Pos('.', Old[I]) - 2) + ApiSuffix + '.pas', ExtractFileName(Declaration.FileName)) then
+      if FileExists(ExtractFilePath(FileName) + Copy(Old[I], 2, Pos('.', Old[I]) - 2) + Suffix + '.pas') and
+        not SameText(Copy(Old[I], 2, Pos('.', Old[I]) - 2) + Suffix + '.pas', ExtractFileName(Declaration.FileName)) then
         Kept := True;
       for J := 0 to Declaration.Count - 1 do
         if SameText(Copy(Old[I], 1, Pos('.', Old[I]) - 1), Declaration[J].Name) then
@@ -1436,16 +1520,19 @@ begin
     for I := 0 to Names.Count - 1 do
       New := New + ', "' + StringToJSONString(Names[I]) + '"';
     New := '[' + Copy(New, 3, MaxInt) + ']';
-    From := FindList;
-    I := From;
-    if I = 0 then
-      raise EStubError.Create(FileName, 0, 'It has no list of functions.');
-    while (I <= Length(Text)) and (Text[I] <> ']') do
-      if Text[I] = '"' then
-        I := AfterText(I)
-      else
-        Inc(I);
-    Result := Copy(Text, 1, From - 1) + New + Copy(Text, I + 1, MaxInt);
+    if List = nil then
+    begin
+      { The first callbacks come behind the functions. }
+      From := AfterList(FindList('functions'));
+      I := From;
+      New := ','#10'  "' + Key + '": ' + New;
+    end
+    else
+    begin
+      From := FindList(Key);
+      I := AfterList(From);
+    end;
+    Result := Copy(Text, 1, From - 1) + New + Copy(Text, I, MaxInt);
   finally
     Old.Free;
     Names.Free;
@@ -1458,6 +1545,7 @@ var
   Declaration: TDeclaration;
   Files: array[0..2] of record Name: string; Text: RawByteString; Needed: Boolean; end;
   Base, Manifest, ModuleName: string;
+  Caller, Provider: TStubTarget;
   I: Integer;
 begin
   Base := BaseOf(DeclarationFile, ApiSuffix);
@@ -1476,9 +1564,16 @@ begin
       Files[2].Text := UpdateManifest(Declaration, Manifest, ReadFile(Manifest), ModuleName);
     end;
     Files[0].Name := Base + StubSuffix + '.pas';
-    Files[0].Text := WriteCaller(Declaration, ExtractFileName(Base) + StubSuffix, ModuleCaller, ModuleName);
+    Caller := ModuleCaller;
+    Provider := ModuleProvider;
+    if IsHostDeclaration(DeclarationFile) then
+    begin
+      Caller := HostCaller;
+      Provider := HostProvider;
+    end;
+    Files[0].Text := WriteCaller(Declaration, ExtractFileName(Base) + StubSuffix, Caller, ModuleName);
     Files[1].Name := Base + ServeSuffix + '.pas';
-    Files[1].Text := WriteProvider(Declaration, ExtractFileName(Base) + ServeSuffix, ModuleProvider);
+    Files[1].Text := WriteProvider(Declaration, ExtractFileName(Base) + ServeSuffix, Provider);
   finally
     Declaration.Free;
   end;

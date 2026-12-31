@@ -1,13 +1,13 @@
 #!/bin/sh
-# Compiles the programs MisihiNano and MisihiServe, and the modules Picture, Upload and Album.
+# Compiles the programs MisihiNano and MisihiServe, and the modules Picture, Upload, Album and Report.
 # Usage: scripts/build.sh [x86_64] [aarch64]     without a name: both processors
 # build/modules/Picture is a folder that Misihi.Pool takes. Album is for the tests of stubs.
 # FPC_A64 is the directory of a cross compiler for aarch64-linux.
 set -e
 cd "$(dirname "$0")/.."
 mkdir -p build/host
-fpc -Mdelphi -Fcutf8 -O2 -gl -vew -vm4104,4105,5024 -Fuhost -FUbuild/host -FEbuild MisihiNano.dpr
-fpc -Mdelphi -Fcutf8 -O2 -gl -vew -vm4104,4105,5024 -Fuhost -FUbuild/host -FEbuild host/MisihiServe.dpr
+fpc -Mdelphi -Fcutf8 -O2 -gl -vew -vm4104,4105,5024 -Fuhost -Fushared -FUbuild/host -FEbuild MisihiNano.dpr
+fpc -Mdelphi -Fcutf8 -O2 -gl -vew -vm4104,4105,5024 -Fuhost -Fushared -FUbuild/host -FEbuild host/MisihiServe.dpr
 [ $# -gt 0 ] || set -- x86_64 aarch64
 CPUS=$*
 
@@ -45,3 +45,15 @@ module modules/Picture.dpr modules/Picture.json
 module modules/Upload.dpr modules/Upload.json
 build/MisihiNano stub tests/Album/AlbumApi.pas
 module tests/Album/Album.dpr tests/Album/module.json -Mdelphi -Fcutf8 -vm4104,4105,5024 -Futests/Album
+build/MisihiNano stub examples/Report/ReportApi.pas
+build/MisihiNano stub examples/Report/OrdersHostApi.pas
+module examples/Report/Report.dpr examples/Report/module.json -Mdelphi -Fcutf8 -vm4104,4105,5024 -Fuexamples/Report
+# The example with its application and its server: build/example/ReportDemo
+mkdir -p build/example/units build/example/misihi
+rm -rf build/example/misihi/report
+cp -R build/modules/Report build/example/misihi/report
+echo '{"version": 1, "modules": {"report": {}}}' > build/example/misihi/modules.json
+for PROGRAM in ReportDemo OrdersServer; do
+  fpc -Mdelphi -Fcutf8 -O2 -gl -vew -vm4104,4105,5024 -Fuhost -Fushared -Fuexamples/Report \
+    -FUbuild/example/units -FEbuild/example "examples/Report/$PROGRAM.dpr"
+done

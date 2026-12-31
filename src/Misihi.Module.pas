@@ -7,7 +7,10 @@
               after the host has called misihi.progress, as an older one does not know them
   Or:         length (4), 3 (1), a place in the source (8), a count (4). The host answers with
               length (4) and the bytes. Only after it has called misihi.source with the size of
-              the source (8), which is for the next call }
+              the source (8), which is for the next call
+  Or:         length (4), 4 (1), a token (8), length of the name (1), the name of a callback, data.
+              The host answers with length (4), the token (8), 0 for a result or 1 for an error (1),
+              data. Only after it has called misihi.callbacks with the version of this, 1 }
 unit Misihi.Module;
 
 {$mode objfpc}{$H+}
@@ -20,6 +23,9 @@ uses
   SysUtils;
 
 type
+  { The host does not run the callback, or it has failed there. The module can go on. }
+  EHostCall = class(Exception);
+
   TModuleFunction = function(const Data: RawByteString): RawByteString;
 
 { Names that start with misihi. are for the host: misihi.functions answers with the names
@@ -37,6 +43,13 @@ procedure Report(Percent: Integer);
   without a source. Offset begins with 0. }
 function SourceSize: Int64;
 procedure ReadSource(Offset: Int64; out Buffer; Count: Integer);
+{ Calls a function that the program outside has registered (see Misihi.Callbacks), and waits for
+  its answer. Only for the names that are in the list callbacks of module.json. Its time is part of
+  the time for the call that runs. Raises EHostCall }
+function HostCall(const Name: string; const Data: RawByteString = ''): RawByteString;
+{ For the units that Misihi.Stubs makes: which declaration the callbacks have, such as
+  misihi.callback=IOrders:0123456789abcdef; The host finds this text in the file. }
+procedure NeedCallbacks(const Mark: string);
 { Answers until the caller goes }
 procedure Serve;
 
@@ -49,6 +62,8 @@ const
   Channel = 3;
   MaxMessage = 64 * 1024 * 1024;
   MaxPart = 1024 * 1024;
+  { The host ends a module that sends more to a callback. }
+  MaxCallbackData = 1024 * 1024;
 
 var
   Names: array of string;
@@ -59,6 +74,11 @@ var
   Reported: Integer;
   { That of this call, and of the next one }
   Source, NextSource: Int64;
+  { Whether the host answers callbacks, and the number of the last one }
+  Callbacks: Boolean;
+  Token: QWord;
+  { Only so that the compiler keeps the text }
+  Needed: string;
 
 procedure ProvideInterface(const Mark: string);
 begin
@@ -154,6 +174,50 @@ begin
   end;
 end;
 
+procedure NeedCallbacks(const Mark: string);
+begin
+  Needed := Mark;
+end;
+
+function HostCall(const Name: string; const Data: RawByteString): RawByteString;
+var
+  Head: packed record
+    Size: LongWord;
+    Status: Byte;
+    Token: QWord;
+    NameSize: Byte;
+  end;
+  Reply: packed record
+    Size: LongWord;
+    Token: QWord;
+    Status: Byte;
+  end;
+  Size: LongWord;
+begin
+  if not Callbacks then
+    raise EHostCall.Create('The host has no callbacks for this module. List them in callbacks of module.json.');
+  if (Name = '') or (Length(Name) > 255) then
+    raise EHostCall.Create('The name of a callback has 1 to 255 bytes.');
+  if Length(Data) > MaxCallbackData then
+    raise EHostCall.Create('The data for a callback has 1 MB at most.');
+  Inc(Token);
+  Head.Size := NtoLE(LongWord(10 + Length(Name) + Length(Data)));
+  Head.Status := 4;
+  Head.Token := NtoLE(Token);
+  Head.NameSize := Length(Name);
+  WriteAll(@Head, SizeOf(Head));
+  WriteAll(@Name[1], Length(Name));
+  if Data <> '' then WriteAll(@Data[1], Length(Data));
+  { An answer to something else must not be taken for this one. }
+  if not ReadAll(@Reply, SizeOf(Reply)) then Halt(4);
+  Size := LEtoN(Reply.Size);
+  if (Size < 9) or (Size > MaxMessage) or (LEtoN(Reply.Token) <> Token) then Halt(4);
+  SetLength(Result, Size - 9);
+  if (Result <> '') and not ReadAll(@Result[1], Length(Result)) then Halt(4);
+  if Reply.Status <> 0 then
+    raise EHostCall.Create(Result);
+end;
+
 function Call(const Name: string; const Data: RawByteString): RawByteString;
 var
   I: Integer;
@@ -161,6 +225,13 @@ begin
   if Name = 'misihi.progress' then
   begin
     Reports := True;
+    Exit('');
+  end;
+  if Name = 'misihi.callbacks' then
+  begin
+    if Data <> #1 then
+      raise ERangeError.Create('The host has another version of callbacks. Build the module again.');
+    Callbacks := True;
     Exit('');
   end;
   if Name = 'misihi.source' then

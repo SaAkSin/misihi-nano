@@ -16,7 +16,8 @@ uses
   ModulesTest in 'Feature/ModulesTest.pas',
   UploadTest in 'Feature/UploadTest.pas',
   RemoteTest in 'Feature/RemoteTest.pas',
-  StubTest in 'Feature/StubTest.pas';
+  StubTest in 'Feature/StubTest.pas',
+  CallbackTest in 'Feature/CallbackTest.pas';
 
 begin
   TextTestRunner.RunRegisteredTests(rxbHaltOnFailures).Free;

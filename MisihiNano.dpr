@@ -8,6 +8,7 @@ uses
   SysUtils,
   Misihi.Image in 'host/Misihi.Image.pas',
   Misihi.Machine in 'host/Misihi.Machine.pas',
+  Misihi.Callbacks in 'host/Misihi.Callbacks.pas',
   Misihi.Settings in 'host/Misihi.Settings.pas',
   Misihi.Pool in 'host/Misihi.Pool.pas',
   Misihi.Tls in 'host/Misihi.Tls.pas',
@@ -111,18 +112,30 @@ begin
   end;
 end;
 
+{ Stands for the callbacks, which only the application has }
+function NoCallback(const Data: RawByteString): RawByteString;
+begin
+  raise ECallback.Create('MisihiNano has no callbacks.');
+end;
+
 { Starts the module like an application does. For a look before it is used }
 procedure Check(const Folder, Changes: string);
 var
   Pool: TModulePool;
   Settings: TModuleSettings;
+  Name: string;
 begin
   Settings := LoadModule(Folder, Changes);
+  for Name in Settings.Callbacks do
+    if not HasCallback(Name) then
+      RegisterCallback(Name, NoCallback);
   Pool := TModulePool.Create(Folder, Changes);
   try
     WriteLn(Format('%s %s (%s) works.', [Settings.Name, Settings.Version, CpuNames[Settings.Cpu]]));
     WriteLn(Format('memory %d MB, timeout %d ms, warm %d, max %d, calls %d', [Settings.Memory,
       Settings.Timeout, Settings.Warm, Settings.Max, Settings.Calls]));
+    if Length(Settings.Callbacks) > 0 then
+      WriteLn('The program that runs it has to register the callbacks ' + string.Join(', ', Settings.Callbacks) + '.');
   finally
     Pool.Free;
   end;

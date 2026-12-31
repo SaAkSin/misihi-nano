@@ -5,3 +5,7 @@ Win64/
 arti.cfg
 tests/Album/AlbumStub.pas
 tests/Album/AlbumServe.pas
+examples/Report/ReportStub.pas
+examples/Report/ReportServe.pas
+examples/Report/OrdersHostStub.pas
+examples/Report/OrdersHostServe.pas
