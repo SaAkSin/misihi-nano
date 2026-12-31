@@ -11,7 +11,7 @@ uses
 type
   TRemoteTest = class(TTestCase)
   private
-    FFolder, FKey: string;
+    FFolder, FKey, FOtherKey: string;
     FModules, FOther: TDeployedModules;
     FServer: TModuleServer;
     FRemote: TRemoteModule;
@@ -115,6 +115,7 @@ begin
     '"echo"', '"echo", "fail", "nil", "hang"', []));
   SaveBytes(FFolder + 'modules.json', '{"version": 1, "modules": {"one": {"timeout": 5000}, "two": {}}}');
   FKey := NewKey;
+  FOtherKey := NewKey;
   FModules := TDeployedModules.Create(FFolder);
 end;
 
@@ -144,7 +145,7 @@ procedure TRemoteTest.Serve(Port: Word);
 begin
   FServer := TModuleServer.Create(FModules, Format('{"listen": "127.0.0.1", "port": %d, "clients": ' +
     '{"shop": {"key": "%s", "modules": ["one"]}, "other": {"key": "%s", "modules": []}}}',
-    [Port, FKey, StringReplace(FKey, FKey[1], 'e', [rfReplaceAll])]));
+    [Port, FKey, FOtherKey]));
 end;
 
 function TRemoteTest.Settings(const Module: string): TRemoteSettings;
@@ -246,7 +247,7 @@ begin
   Expect('EModule: shop may not call a module three here', ErrorOf('echo'));
   Values := Settings;
   Values.Client := 'other';
-  Values.Key := KeyOf(StringReplace(FKey, FKey[1], 'e', [rfReplaceAll]));
+  Values.Key := KeyOf(FOtherKey);
   FRemote.Change(Values);
   Expect('EModule: other may not call a module one here', ErrorOf('echo'));
 end;
