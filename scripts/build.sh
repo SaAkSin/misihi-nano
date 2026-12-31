@@ -5,7 +5,7 @@
 set -e
 cd "$(dirname "$0")/.."
 mkdir -p build/host
-fpc -Mdelphi -Fcutf8 -O2 -gl -vew -vm4104,4105,5024 -FUbuild/host -FEbuild MisihiNano.dpr
+fpc -Mdelphi -Fcutf8 -O2 -gl -vew -vm4104,4105,5024 -Fuhost -FUbuild/host -FEbuild MisihiNano.dpr
 [ $# -gt 0 ] || set -- x86_64 aarch64
 for CPU in "$@"; do
   OUT=build/$CPU
