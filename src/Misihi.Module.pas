@@ -25,6 +25,10 @@ type
 { Names that start with misihi. are for the host: misihi.functions answers with the names
   of all functions, one on each line. }
 procedure Provide(const Name: string; Func: TModuleFunction);
+{ For the units that Misihi.Stubs makes: which declaration the functions have, such as
+  misihi.interface=IPicture:0123456789abcdef; misihi.interfaces answers with all of them. The
+  host finds this text in the file of the module, before it starts it. }
+procedure ProvideInterface(const Mark: string);
 { For a function that takes long: tells the caller how much is done, from 0 to 100. It costs
   nothing when nobody asks or when the number is the same as before. }
 procedure Report(Percent: Integer);
@@ -49,11 +53,18 @@ const
 var
   Names: array of string;
   Funcs: array of TModuleFunction;
+  Interfaces: string;
   { Whether the host knows what Report sends, and the last number of this call }
   Reports: Boolean;
   Reported: Integer;
   { That of this call, and of the next one }
   Source, NextSource: Int64;
+
+procedure ProvideInterface(const Mark: string);
+begin
+  if Interfaces <> '' then Interfaces := Interfaces + #10;
+  Interfaces := Interfaces + Mark;
+end;
 
 procedure Provide(const Name: string; Func: TModuleFunction);
 begin
@@ -170,6 +181,7 @@ begin
     end;
     Exit;
   end;
+  if Name = 'misihi.interfaces' then Exit(Interfaces);
   for I := 0 to High(Names) do
     if Names[I] = Name then Exit(Funcs[I](Data));
   raise Exception.Create('There is no function ' + Name + '.');
