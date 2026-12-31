@@ -20,6 +20,7 @@ type
     procedure TearDown; override;
   published
     procedure TestStandardLibrary;
+    procedure TestClockRunsAtTheRightSpeed;
     procedure TestLargeMessages;
     procedure TestExceptionsAreAnswers;
     procedure TestThumbnail;
@@ -43,6 +44,10 @@ type
 const
   ModuleFiles: array[TModuleCpu] of string =
     ('build/x86_64/Picture', 'build/aarch64/Picture.img');
+
+var
+  { MISIHI_CPUS may name only one, for a computer without the other QEMU. }
+  Cpus: set of TModuleCpu;
 
 { The IDE and tests/run.sh start the tests in the directory of the project. }
 function ModuleFile(Cpu: TModuleCpu): string;
@@ -138,7 +143,7 @@ procedure TMachineTest.CheckEnds(const Name: string);
 var
   Cpu: TModuleCpu;
 begin
-  for Cpu := Low(TModuleCpu) to High(TModuleCpu) do
+  for Cpu in Cpus do
   begin
     Start(Cpu);
     try
@@ -158,7 +163,7 @@ var
   About: TJSONObject;
   Time: TDateTime;
 begin
-  for Cpu := Low(TModuleCpu) to High(TModuleCpu) do
+  for Cpu in Cpus do
   begin
     Start(Cpu);
     About := GetJSON(FMachine.Call('about')) as TJSONObject;
@@ -175,6 +180,33 @@ begin
   end;
 end;
 
+{ A wrong rate of the counter would be off by a factor. }
+procedure TMachineTest.TestClockRunsAtTheRightSpeed;
+
+  function Time: TDateTime;
+  var
+    About: TJSONObject;
+  begin
+    About := GetJSON(FMachine.Call('about')) as TJSONObject;
+    Result := ScanDateTime('yyyy-mm-dd hh:nn:ss', About.Strings['time']);
+    About.Free;
+  end;
+
+var
+  Cpu: TModuleCpu;
+  Before: TDateTime;
+  Seconds: Int64;
+begin
+  for Cpu in Cpus do
+  begin
+    Start(Cpu);
+    Before := Time;
+    Sleep(5000);
+    Seconds := Round((Time - Before) * SecsPerDay);
+    CheckTrue((Seconds >= 4) and (Seconds <= 6), Format('%s: %d s', [CpuNames[Cpu], Seconds]));
+  end;
+end;
+
 procedure TMachineTest.TestLargeMessages;
 const
   Sizes: array[0..5] of Integer = (0, 1, 16384, 16385, 400000, 5000000);
@@ -183,7 +215,7 @@ var
   Size, I: Integer;
   Data: RawByteString;
 begin
-  for Cpu := Low(TModuleCpu) to High(TModuleCpu) do
+  for Cpu in Cpus do
   begin
     Start(Cpu);
     for Size in Sizes do
@@ -200,7 +232,7 @@ procedure TMachineTest.TestExceptionsAreAnswers;
 var
   Cpu: TModuleCpu;
 begin
-  for Cpu := Low(TModuleCpu) to High(TModuleCpu) do
+  for Cpu in Cpus do
   begin
     Start(Cpu);
     try
@@ -230,7 +262,7 @@ var
   Source: RawByteString;
 begin
   Source := Request(Picture(800, 500, TFPWriterJPEG.Create));
-  for Cpu := Low(TModuleCpu) to High(TModuleCpu) do
+  for Cpu in Cpus do
   begin
     Start(Cpu);
     Stream := TStringStream.Create(FMachine.Call('thumbnail', Source, 30000));
@@ -276,7 +308,7 @@ begin
       Other.Free;
     end;
     {$endif}
-    for Cpu := Low(TModuleCpu) to High(TModuleCpu) do
+    for Cpu in Cpus do
     begin
       Start(Cpu);
       if Expected = '' then
@@ -293,7 +325,7 @@ var
   Source: RawByteString;
 begin
   Source := Picture(400, 300, TFPWriterPNG.Create);
-  for Cpu := Low(TModuleCpu) to High(TModuleCpu) do
+  for Cpu in Cpus do
   begin
     Start(Cpu);
     try
@@ -313,7 +345,7 @@ var
   Source: RawByteString;
 begin
   Source := Request(Picture(4000, 3000, TFPWriterJPEG.Create));
-  for Cpu := Low(TModuleCpu) to High(TModuleCpu) do
+  for Cpu in Cpus do
   begin
     Start(Cpu, 64);
     try
@@ -343,7 +375,7 @@ var
   I: Integer;
   Before: Int64;
 begin
-  for Cpu := Low(TModuleCpu) to High(TModuleCpu) do
+  for Cpu in Cpus do
   begin
     Start(Cpu);
     Heap;
@@ -373,7 +405,7 @@ procedure TMachineTest.TestTimeoutEndsTheMachine;
 var
   Cpu: TModuleCpu;
 begin
-  for Cpu := Low(TModuleCpu) to High(TModuleCpu) do
+  for Cpu in Cpus do
   begin
     Start(Cpu);
     { It has booted. }
@@ -399,7 +431,7 @@ var
   Cpu: TModuleCpu;
   Before, Time: Int64;
 begin
-  for Cpu := Low(TModuleCpu) to High(TModuleCpu) do
+  for Cpu in Cpus do
   begin
     Start(Cpu);
     FMachine.Call('echo');
@@ -416,7 +448,7 @@ var
   Cpu: TModuleCpu;
   Limit: QWord;
 begin
-  for Cpu := Low(TModuleCpu) to High(TModuleCpu) do
+  for Cpu in Cpus do
   begin
     Start(Cpu);
     FMachine.Call('echo');
@@ -430,6 +462,18 @@ begin
   end;
 end;
 
+procedure ReadCpus;
+var
+  Cpu: TModuleCpu;
+  Names: string;
+begin
+  Names := GetEnvironmentVariable('MISIHI_CPUS');
+  for Cpu := Low(TModuleCpu) to High(TModuleCpu) do
+    if (Names = '') or (Pos(CpuNames[Cpu], Names) > 0) then
+      Include(Cpus, Cpu);
+end;
+
 initialization
+  ReadCpus;
   RegisterTest(TMachineTest.Suite);
 end.

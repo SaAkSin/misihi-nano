@@ -59,9 +59,9 @@ type
 
   TMachine = class(TRunningModule)
   public
-    { Memory in MB. An empty Accelerator means emulation, which works everywhere. 'hvf' is
-      for a Mac, and only for modules of its own processor. 'kvm' still needs a clock in
-      the kernel. }
+    { Memory in MB. An empty Accelerator means emulation, which works everywhere. 'kvm' is
+      for Linux and 'hvf' for a Mac, both only for modules of the processor of the
+      computer. 'auto' takes one of them if it works here, or else emulation. }
     constructor Create(const FileName: string; Memory: Integer = 128;
       const Accelerator: string = ''; StartTimeout: Integer = 10000);
   end;
@@ -122,16 +122,55 @@ begin
   {$endif}
 end;
 
-{ An application of a Mac does not get the PATH of the shell. }
+{ MISIHI_QEMU may name another one. An application of a Mac does not get the PATH of the
+  shell. Red Hat and its relatives have only qemu-kvm, outside of PATH. }
 function FindQemu(Cpu: TModuleCpu): string;
 var
   Name, Dirs: string;
 begin
+  if Cpu = HostCpu then
+  begin
+    Result := GetEnvironmentVariable('MISIHI_QEMU');
+    if Result <> '' then Exit;
+  end;
   Name := 'qemu-system-' + CpuNames[Cpu];
   Dirs := GetEnvironmentVariable('PATH') + ':/opt/homebrew/bin:/usr/local/bin:/usr/bin';
   Result := FileSearch(Name, Dirs);
+  if (Result = '') and (Cpu = HostCpu) then
+    Result := FileSearch('qemu-kvm', Dirs + ':/usr/libexec');
   if Result = '' then
     raise EModule.CreateFmt('%s was not found. Install QEMU.', [Name]);
+end;
+
+{$ifdef DARWIN}
+function sysctlbyname(Name: PAnsiChar; Old: Pointer; OldSize: PSizeUInt; New: Pointer;
+  NewSize: SizeUInt): Integer; cdecl; external 'c';
+{$endif}
+
+function KvmWorks: Boolean;
+begin
+  Result := {$ifdef LINUX}FpAccess('/dev/kvm', R_OK or W_OK) = 0{$else}False{$endif};
+end;
+
+function BestAccelerator(Cpu: TModuleCpu; const Image: RawByteString): string;
+{$ifdef DARWIN}
+var
+  Value: Integer;
+  Size: SizeUInt;
+{$endif}
+begin
+  Result := '';
+  if Cpu <> HostCpu then Exit;
+  {$ifdef DARWIN}
+  Value := 0;
+  Size := SizeOf(Value);
+  if (sysctlbyname('kern.hv_support', @Value, @Size, nil, 0) = 0) and (Value = 1) then
+    Result := 'hvf';
+  {$else}
+  { Nobody has tried KVM on ARM64. }
+  if (Cpu = mcX64) and (KernelOf(Image) >= 2) and KvmWorks then
+    Result := 'kvm';
+  {$endif}
 end;
 
 { TRunningModule }
@@ -326,7 +365,9 @@ constructor TMachine.Create(const FileName: string; Memory: Integer; const Accel
 var
   Address: sockaddr_un;
   Cpu: TModuleCpu;
-  Path: string;
+  Image: RawByteString;
+  Path, Accel: string;
+  Pci: Boolean;
 
   procedure Add(const Values: array of string);
   var
@@ -338,7 +379,18 @@ var
 
 begin
   inherited Create;
-  Cpu := CpuOf(LoadBytes(FileName));
+  Image := LoadBytes(FileName);
+  Cpu := CpuOf(Image);
+  Accel := Accelerator;
+  if Accel = 'auto' then
+    Accel := BestAccelerator(Cpu, Image)
+  else if Accel = 'kvm' then
+  begin
+    if not KvmWorks then
+      raise EModule.Create('KVM does not work here: this user cannot open /dev/kvm.');
+    if (Cpu = mcX64) and (KernelOf(Image) < 2) then
+      raise EModule.Create('The module is too old for KVM. Build it again.');
+  end;
   Path := Directory + '/channel';
   if Length(Path) >= SizeOf(Address.sun_path) then
     raise EModule.CreateFmt('The path %s is too long for a socket.', [Path]);
@@ -353,24 +405,34 @@ begin
     raise EModule.Create('The socket cannot be used: ' + SysErrorMessage(SocketError));
 
   Process.Executable := FindQemu(Cpu);
-  if Cpu = mcX64 then
+  { The QEMU of Red Hat has no microvm. A PC does the same, but its BIOS takes longer. }
+  Pci := (Cpu = mcX64) and (ExtractFileName(Process.Executable) = 'qemu-kvm');
+  if Pci then
+  begin
+    if KernelOf(Image) < 2 then
+      raise EModule.Create('The module is too old for this QEMU. Build it again.');
+    Add(['-no-user-config', '-M', 'q35']);
+  end
+  else if Cpu = mcX64 then
     Add(['-M', 'microvm,pic=off,pit=off,rtc=off,acpi=off'])
   else
     Add(['-M', 'virt']);
-  if Accelerator = '' then
-    Add(['-cpu', 'max'])
+  if Accel = '' then
+    Add(['-accel', 'tcg', '-cpu', 'max'])
   else
-    Add(['-accel', Accelerator, '-cpu', 'host']);
+    Add(['-accel', Accel, '-cpu', 'host']);
   Add(['-m', IntToStr(Memory), '-kernel', ExpandFileName(FileName),
     '-append', 'misihi.time=' + IntToStr(DateTimeToUnix(LocalTimeToUniversal(Now)) * 1000),
     '-nodefaults', '-display', 'none', '-no-reboot',
-    '-global', 'virtio-mmio.force-legacy=false',
     '-chardev', 'file,id=log,path=' + StringReplace(LogFile, ',', ',,', [rfReplaceAll]),
     '-serial', 'chardev:log',
     { QEMU connects to this program, so nobody has to try again and again. }
-    '-chardev', 'socket,id=module,path=' + StringReplace(Path, ',', ',,', [rfReplaceAll]),
-    '-device', 'virtio-serial-device,max_ports=2',
-    '-device', 'virtserialport,chardev=module,nr=1']);
+    '-chardev', 'socket,id=module,path=' + StringReplace(Path, ',', ',,', [rfReplaceAll])]);
+  if Pci then
+    Add(['-device', 'virtio-serial-pci,max_ports=2,disable-legacy=on'])
+  else
+    Add(['-global', 'virtio-mmio.force-legacy=false', '-device', 'virtio-serial-device,max_ports=2']);
+  Add(['-device', 'virtserialport,chardev=module,nr=1']);
   Process.Execute;
   Await(FListener, POLLIN, GetTickCount64 + QWord(StartTimeout));
   FSocket := fpAccept(FListener, nil, nil);

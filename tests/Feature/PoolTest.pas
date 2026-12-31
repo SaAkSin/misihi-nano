@@ -56,7 +56,9 @@ implementation
 
 function Bytes(const FileName: string): RawByteString;
 begin
-  Result := LoadBytes('build/modules/Picture/' + FileName);
+  Result := '';
+  if FileExists('build/modules/Picture/' + FileName) then
+    Result := LoadBytes('build/modules/Picture/' + FileName);
 end;
 
 { How many files or processes of this program's machines there are }

@@ -228,3 +228,7 @@ misihi_off:
         hvc #0
         b .
         .section .note.GNU-stack, "", %progbits
+        /* The host reads the number. */
+        .section .text
+        .asciz "misihi.kernel=2"
+        .balign 4

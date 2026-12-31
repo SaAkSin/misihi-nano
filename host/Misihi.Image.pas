@@ -18,6 +18,8 @@ function LoadBytes(const FileName: string): RawByteString;
 procedure SaveBytes(const FileName: string; const Bytes: RawByteString);
 { Which processor a module file is for. It may be an ELF file for x86-64 or an Image. }
 function CpuOf(const Bytes: RawByteString): TModuleCpu;
+{ 1 for the first modules. 2 can use KVM, and runs in every QEMU. }
+function KernelOf(const Bytes: RawByteString): Integer;
 { The header of the Image takes the place of the ELF header. The program headers stay,
   because the kernel reads the access rights of its own pages there. }
 function Arm64Image(const Elf: RawByteString): RawByteString;
@@ -43,6 +45,27 @@ begin
   finally
     Stream.Free;
   end;
+end;
+
+function KernelOf(const Bytes: RawByteString): Integer;
+const
+  Mark = 'misihi.kernel=';
+var
+  I: Integer;
+begin
+  Result := 0;
+  I := Pos(RawByteString(Mark), Bytes);
+  if I > 0 then
+  begin
+    Inc(I, Length(Mark));
+    while (I <= Length(Bytes)) and (Bytes[I] in ['0'..'9']) and (Result < 1000) do
+    begin
+      Result := Result * 10 + Ord(Bytes[I]) - 48;
+      Inc(I);
+    end;
+  end;
+  if Result = 0 then
+    Result := 1;
 end;
 
 procedure SaveBytes(const FileName: string; const Bytes: RawByteString);

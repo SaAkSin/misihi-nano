@@ -98,9 +98,10 @@ begin
   else if Key = 'accelerator' then
   begin
     Settings.Accelerator := TextOf(Data, Key, Where);
-    if (Settings.Accelerator <> '') and (Settings.Accelerator <> 'hvf') and
+    if (Settings.Accelerator <> '') and (Settings.Accelerator <> 'auto') and
+      (Settings.Accelerator <> 'hvf') and
       (Settings.Accelerator <> 'kvm') then
-      raise EModuleSettings.CreateFmt('%s: accelerator is hvf, kvm or empty.', [Where]);
+      raise EModuleSettings.CreateFmt('%s: accelerator is auto, kvm, hvf or empty.', [Where]);
   end
   else
     Result := False;
@@ -160,6 +161,7 @@ begin
   Result.Timeout := 10000;
   Result.Warm := 1;
   Result.Max := 4;
+  Result.Accelerator := 'auto';
   Where := IncludeTrailingPathDelimiter(Folder) + 'module.json';
   if not FileExists(Where) then
     raise EModuleSettings.CreateFmt('There is no %s.', [Where]);
@@ -187,9 +189,10 @@ begin
   if (Result.Name = '') or (Result.Version = '') or (Result.FileName = '') or
     (Length(Result.Functions) = 0) then
     raise EModuleSettings.CreateFmt('%s needs name, version, files and functions.', [Where]);
-  if Result.Accelerator = '' then
-    if Result.Cpu = HostCpu then
-      Result.Accelerator := GetEnvironmentVariable('MISIHI_ACCELERATOR');
+  { For tests: only a module of this processor can use it. }
+  if (Result.Accelerator = 'auto') and (Result.Cpu = HostCpu) and
+    (GetEnvironmentVariable('MISIHI_ACCELERATOR') <> '') then
+    Result.Accelerator := GetEnvironmentVariable('MISIHI_ACCELERATOR');
 
   if Trim(Changes) <> '' then
   begin
