@@ -23,6 +23,8 @@ function KernelOf(const Bytes: RawByteString): Integer;
 { The declarations of the functions, sorted, such as IPicture:0123456789abcdef; for each. ''
   for a module without any. See Misihi.Stubs }
 function InterfacesOf(const Bytes: RawByteString): string;
+{ The same for the callbacks that the module was built for }
+function CallbacksOf(const Bytes: RawByteString): string;
 { The header of the Image takes the place of the ELF header. The program headers stay,
   because the kernel reads the access rights of its own pages there. }
 function Arm64Image(const Elf: RawByteString): RawByteString;
@@ -50,9 +52,7 @@ begin
   end;
 end;
 
-function InterfacesOf(const Bytes: RawByteString): string;
-const
-  Mark: RawByteString = 'misihi.interface=';
+function MarksOf(const Bytes, Mark: RawByteString): string;
 var
   List: TStringList;
   I, From, Digits: Integer;
@@ -84,6 +84,16 @@ begin
   finally
     List.Free;
   end;
+end;
+
+function InterfacesOf(const Bytes: RawByteString): string;
+begin
+  Result := MarksOf(Bytes, 'misihi.interface=');
+end;
+
+function CallbacksOf(const Bytes: RawByteString): string;
+begin
+  Result := MarksOf(Bytes, 'misihi.callback=');
 end;
 
 function KernelOf(const Bytes: RawByteString): Integer;

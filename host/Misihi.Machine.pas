@@ -30,8 +30,15 @@ type
     and an exception in it ends the module and leaves Call. }
   TModuleSource = function(Offset: Int64; Count: Integer): RawByteString of object;
 
+  { Runs a function of this program for the module, and gives its answer, or False and the text of
+    the error. Limit is when the call of the module ends. It comes in the thread of the call. }
+  TModuleCallback = function(const Name: string; Token: QWord; const Data: RawByteString; Limit: QWord;
+    out Answer: RawByteString): Boolean of object;
+
   TRunningModule = class
   private
+    { Whether misihi.callbacks was called }
+    FTakesCallbacks: Boolean;
     { Whether misihi.progress was called }
     FAsked: Boolean;
     FDirectory: string;
@@ -46,7 +53,7 @@ type
     procedure Gone;
     function Exchange(const Name: string; const Data: RawByteString; Limit: QWord;
       Progress: TModuleProgress; Source: TModuleSource = nil; SourceSize: Int64 = 0;
-      Timeout: Integer = 0): RawByteString;
+      Timeout: Integer = 0; Callback: TModuleCallback = nil): RawByteString;
   protected
     { Runs in the new process, before its program }
     procedure Forked(Sender: TObject); virtual;
@@ -62,7 +69,7 @@ type
       it has read twice as much as there is. So it fits for sources of any size. }
     function Call(const Name: string; const Data: RawByteString = '';
       Timeout: Integer = 10000; Progress: TModuleProgress = nil;
-      Source: TModuleSource = nil; SourceSize: Int64 = 0): RawByteString;
+      Source: TModuleSource = nil; SourceSize: Int64 = 0; Callback: TModuleCallback = nil): RawByteString;
     { Ends the module at once }
     procedure Stop;
     function Running: Boolean;
@@ -104,6 +111,8 @@ uses
 
 const
   MaxAnswer = 64 * 1024 * 1024;
+  { What a module sends to a callback, with the name }
+  MaxCallback = 1024 * 1024 + 1024;
   FD_CLOEXEC = 1;
   {$ifdef DARWIN}
   MSG_DONTWAIT = $80;
@@ -337,7 +346,8 @@ begin
 end;
 
 function TRunningModule.Call(const Name: string; const Data: RawByteString;
-  Timeout: Integer; Progress: TModuleProgress; Source: TModuleSource; SourceSize: Int64): RawByteString;
+  Timeout: Integer; Progress: TModuleProgress; Source: TModuleSource; SourceSize: Int64;
+  Callback: TModuleCallback): RawByteString;
 var
   Limit: QWord;
   Size: RawByteString;
@@ -360,6 +370,16 @@ begin
       on EModuleFailed do ;
     end;
   end;
+  if Assigned(Callback) and not FTakesCallbacks then
+  begin
+    try
+      Exchange('misihi.callbacks', #1, Limit, nil);
+    except
+      on EModuleFailed do
+        raise EModuleFailed.Create('The module is too old for callbacks. Build it again.');
+    end;
+    FTakesCallbacks := True;
+  end;
   if Assigned(Source) then
   begin
     SetLength(Size, 8);
@@ -373,11 +393,12 @@ begin
         raise EModuleFailed.Create('The module is too old to read from a source. Build it again.');
     end;
   end;
-  Result := Exchange(Name, Data, Limit, Progress, Source, SourceSize, Timeout);
+  Result := Exchange(Name, Data, Limit, Progress, Source, SourceSize, Timeout, Callback);
 end;
 
 function TRunningModule.Exchange(const Name: string; const Data: RawByteString; Limit: QWord;
-  Progress: TModuleProgress; Source: TModuleSource; SourceSize: Int64; Timeout: Integer): RawByteString;
+  Progress: TModuleProgress; Source: TModuleSource; SourceSize: Int64; Timeout: Integer;
+  Callback: TModuleCallback): RawByteString;
 const
   MB = 1024 * 1024;
 var
@@ -386,11 +407,48 @@ var
   Head: RawByteString;
   Last: Integer;
   Offset, Given: Int64;
+  Token: QWord;
 
   procedure NoAnswer;
   begin
     Stop;
     raise EModuleGone.Create('The module has sent something that is no answer.');
+  end;
+
+  { Runs a callback. Its answer goes back with the token that the module has given. }
+  procedure RunCallback;
+  var
+    Func: string;
+    Reply: RawByteString;
+    Error: Boolean;
+  begin
+    if (Size < 11) or (Size > MaxCallback) or not Assigned(Callback) then
+      NoAnswer;
+    Receive(@Token, 8, Limit);
+    Receive(@Status, 1, Limit);
+    if (Status = 0) or (Size - 10 < Status) then
+      NoAnswer;
+    SetLength(Func, Status);
+    Receive(@Func[1], Status, Limit);
+    SetLength(Head, Size - 10 - Status);
+    if Head <> '' then
+      Receive(@Head[1], Length(Head), Limit);
+    try
+      Error := not Callback(Func, LEtoN(Token), Head, Limit, Reply);
+      if Length(Reply) > MaxAnswer - 9 then
+        raise EModule.Create('The answer of a callback is too large.');
+    except
+      Stop;
+      raise;
+    end;
+    SetLength(Head, 13);
+    Size := NtoLE(LongWord(9 + Length(Reply)));
+    Move(Size, Head[1], 4);
+    Move(Token, Head[5], 8);
+    Head[13] := AnsiChar(Ord(Error));
+    Send(@Head[1], 13, Limit);
+    if Reply <> '' then
+      Send(@Reply[1], Length(Reply), Limit);
   end;
 
 begin
@@ -435,6 +493,11 @@ begin
       Size := NtoLE(Count);
       Send(@Size, 4, Limit);
       Send(@Head[1], Count, Limit);
+      Continue;
+    end;
+    if Status = 4 then
+    begin
+      RunCallback;
       Continue;
     end;
     if Status <> 2 then Break;

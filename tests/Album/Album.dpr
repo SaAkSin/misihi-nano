@@ -82,9 +82,39 @@ begin
   Result := Data;
 end;
 
+{ Calls callbacks: a name and data in each line, with a tab between. Answers with what comes back }
+function Ask(const Data: RawByteString): RawByteString;
+var
+  Lines: TStringArray;
+  Line: string;
+  Tab: Integer;
+begin
+  Result := '';
+  Lines := string(Data).Split([#10]);
+  for Line in Lines do
+  begin
+    Tab := Pos(#9, Line);
+    if Result <> '' then
+      Result := Result + #10;
+    try
+      Result := Result + HostCall(Copy(Line, 1, Tab - 1), Copy(Line, Tab + 1, MaxInt));
+    except
+      on E: EHostCall do Result := Result + 'EHostCall: ' + E.Message;
+    end;
+  end;
+end;
+
+{ Sends so many bytes, or asks for so many }
+function AskMuch(const Data: RawByteString): RawByteString;
+begin
+  Result := IntToStr(Length(HostCall('test.much', StringOfChar('x', StrToInt(Data)))));
+end;
+
 begin
   { Functions with bytes may be there as well. }
   Provide('echo', Echo);
+  Provide('ask', Ask);
+  Provide('askmuch', AskMuch);
   ProvideAlbum(TAlbum.Create);
   Serve;
 end.

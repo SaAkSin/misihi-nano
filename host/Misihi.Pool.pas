@@ -34,6 +34,8 @@ type
     Directory, FileName: string;
     { See InterfacesOf }
     Interfaces: string;
+    { See CallbacksOf }
+    Callbacks: string;
     { The one that was used last is at the end, and is the next. }
     Idle: TList;
     { Of all machines, also those that work, start or end }
@@ -66,9 +68,11 @@ type
     { No call may be running. }
     destructor Destroy; override;
     { Raises what TMachine.Call raises, or EModuleBusy. Never calls a function twice. Timeout
-      can only make the time of the settings shorter. 0 leaves it. }
+      can only make the time of the settings shorter. 0 leaves it. Caller is for callbacks: the
+      program on another computer that calls. }
     function Call(const Name: string; const Data: RawByteString = ''; Timeout: Integer = 0;
-      Progress: TModuleProgress = nil; Source: TModuleSource = nil; SourceSize: Int64 = 0): RawByteString;
+      Progress: TModuleProgress = nil; Source: TModuleSource = nil; SourceSize: Int64 = 0;
+      const Caller: string = ''): RawByteString;
     { Starts the machines of the new version, and only then sends new calls to them. Calls
       that are running end on the old version. If the new version does not start, there is
       an exception, and the old one goes on. What a machine has in its memory does not move
@@ -87,7 +91,7 @@ procedure CheckInterfaces(const Name, Before, After: string);
 implementation
 
 uses
-  BaseUnix;
+  BaseUnix, Misihi.Callbacks;
 
 const
   StartTime = 10000;
@@ -184,6 +188,7 @@ begin
   FileName := Directory + '/module';
   Data := LoadBytes(Settings.FileName);
   Interfaces := InterfacesOf(Data);
+  Callbacks := CallbacksOf(Data);
   SaveBytes(FileName, Data);
 end;
 
@@ -476,6 +481,7 @@ begin
       { Nobody else changes FCurrent. }
       if FCurrent <> nil then
         CheckInterfaces(Version.Settings.Name, FCurrent.Interfaces, Version.Interfaces);
+      CheckCallbacks(Version.Settings.Name, Version.Settings.Callbacks, Version.Callbacks);
       { One even if warm is 0, to see that the version works }
       repeat
         AddIdle(Version, Start(Version, GetTickCount64 + StartTime));
@@ -504,8 +510,10 @@ begin
 end;
 
 function TModulePool.Call(const Name: string; const Data: RawByteString; Timeout: Integer;
-  Progress: TModuleProgress; Source: TModuleSource; SourceSize: Int64): RawByteString;
+  Progress: TModuleProgress; Source: TModuleSource; SourceSize: Int64; const Caller: string): RawByteString;
 var
+  Session: TCallbackSession;
+  Callback: TModuleCallback;
   Version: TPoolVersion;
   Machine: TMachine;
   Limit: QWord;
@@ -516,11 +524,22 @@ begin
   FLock.Leave;
   Limit := GetTickCount64 + QWord(Timeout);
   Machine := Take(Limit, Version);
+  Session := nil;
+  Callback := nil;
   try
     if not Version.Settings.Provides(Name) then
       raise EModuleFailed.CreateFmt('The module %s %s has no function %s.',
         [Version.Settings.Name, Version.Settings.Version, Name]);
-    Result := Machine.Call(Name, Data, Left(Limit), Progress, Source, SourceSize);
+    if Length(Version.Settings.Callbacks) > 0 then
+    begin
+      Session := TCallbackSession.Create(Version.Settings.Name, Name, Caller, Version.Settings.Callbacks);
+      Callback := Session.Run;
+    end;
+    try
+      Result := Machine.Call(Name, Data, Left(Limit), Progress, Source, SourceSize, Callback);
+    finally
+      Session.Free;
+    end;
   except
     on E: Exception do
     begin

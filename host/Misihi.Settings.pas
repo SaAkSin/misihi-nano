@@ -20,6 +20,8 @@ type
     Cpu: TModuleCpu;
     { What the pool may call }
     Functions: TArray<string>;
+    { The functions of the program that the module may call. See Misihi.Callbacks }
+    Callbacks: TArray<string>;
     { Every machine has to answer this function before it is used. May be empty }
     Check: string;
     { MB for a machine }
@@ -107,15 +109,16 @@ begin
     Result := False;
 end;
 
-procedure ReadFunctions(Data: TJSONData; const Where: string; var Settings: TModuleSettings);
+function ReadNames(Data: TJSONData; const Key, Where: string): TArray<string>;
 var
   I: Integer;
 begin
   if Data.JSONType <> jtArray then
-    raise EModuleSettings.CreateFmt('%s: functions has to be a list.', [Where]);
-  SetLength(Settings.Functions, Data.Count);
+    raise EModuleSettings.CreateFmt('%s: %s has to be a list.', [Where, Key]);
+  Result := nil;
+  SetLength(Result, Data.Count);
   for I := 0 to Data.Count - 1 do
-    Settings.Functions[I] := TextOf(Data.Items[I], 'functions', Where);
+    Result[I] := TextOf(Data.Items[I], Key, Where);
 end;
 
 procedure ReadFiles(Data: TJSONData; const Folder, Where: string; var Settings: TModuleSettings);
@@ -177,7 +180,9 @@ begin
       else if Key = 'check' then
         Result.Check := TextOf(Json.Items[I], Key, Where)
       else if Key = 'functions' then
-        ReadFunctions(Json.Items[I], Where, Result)
+        Result.Functions := ReadNames(Json.Items[I], Key, Where)
+      else if Key = 'callbacks' then
+        Result.Callbacks := ReadNames(Json.Items[I], Key, Where)
       else if Key = 'files' then
         ReadFiles(Json.Items[I], Folder, Where, Result)
       else if not ReadLimit(Json.Items[I], Key, Where, Result) then
