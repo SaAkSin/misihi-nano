@@ -8,7 +8,7 @@ Pascal 모듈 하나를 운영체제 없이 작은 VM으로 부팅합니다. [To
 | --- | --- |
 | `src` | VM 안에서 도는 커널(`Misihi.Kernel`)과 모듈이 쓰는 유닛(`Misihi.Module`) |
 | `modules` | 모듈. `Picture`는 사진의 썸네일을 만듭니다. |
-| `host` | 앱이 쓰는 유닛. `Misihi.Pool`은 모듈을 미리 띄워 두고 새 버전으로 핫스왑합니다. `Misihi.Machine`은 VM 하나를 다룹니다. |
+| `host` | 앱이 쓰는 유닛. `Misihi.Pool`은 모듈을 미리 띄워 두고 새 버전으로 핫스왑합니다. `Misihi.Machine`은 VM 하나를 다룹니다. `Misihi.Modules`는 앱과 함께 배포한 모듈을 이름으로 부릅니다. |
 | `MisihiNano.dpr` | 터미널에서 모듈을 부르는 프로그램. 아띠 스튜디오로 여는 프로젝트입니다. |
 | `tests` | `Unit`과 `Feature`의 DUnit 시험 |
 
@@ -57,6 +57,16 @@ Pool.HotSwap('새 버전의 폴더');
 `name`, `version`, `files`, `functions`는 꼭 적습니다. `functions`에 없는 함수는 부를 수 없습니다. `check`에 함수를 적으면 VM을 쓰기 전에 빈 데이터로 불러 봅니다.
 
 배포하기 전에 `build/MisihiNano check <폴더> [설정]`으로 모듈이 뜨는지 볼 수 있습니다.
+
+## 배포한 모듈 부르기
+
+아띠 스튜디오의 배치 다이어그램에서 앱과 이은 모듈은 앱과 함께 서버에 올라갑니다. 앱에서는 `Misihi.Modules`로 다이어그램의 이름을 부릅니다. 폴더와 설정은 이 유닛이 찾습니다.
+
+```pascal
+Thumbnail := CallModule('picture', 'thumbnail', Data);
+```
+
+프로그램 옆의 `misihi/modules.json`을 읽고, 모듈은 처음 부를 때 띄웁니다. 시작할 때 모두 띄우려면 `DeployedModules.Start`를 부릅니다. 다이어그램에서 잇지 않은 모듈을 부르면 `EModule`이 납니다. 다른 폴더를 쓰려면 환경 변수 `MISIHI_MODULES`에 적습니다.
 
 ## 모듈 핫스왑
 
