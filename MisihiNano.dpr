@@ -9,7 +9,10 @@ uses
   Misihi.Image in 'host/Misihi.Image.pas',
   Misihi.Machine in 'host/Misihi.Machine.pas',
   Misihi.Settings in 'host/Misihi.Settings.pas',
-  Misihi.Pool in 'host/Misihi.Pool.pas';
+  Misihi.Pool in 'host/Misihi.Pool.pas',
+  Misihi.Tls in 'host/Misihi.Tls.pas',
+  Misihi.Remote in 'host/Misihi.Remote.pas',
+  Misihi.Modules in 'host/Misihi.Modules.pas';
 
 procedure Usage;
 begin
@@ -17,6 +20,7 @@ begin
   WriteLn('MisihiNano thumbnail <module> <picture> <new JPEG file> [<longest side>]');
   WriteLn('MisihiNano bench <module> [<picture>]');
   WriteLn('MisihiNano check <folder of a module> [<settings as JSON>]');
+  WriteLn('MisihiNano ask <folder with modules.json> <module> <function> [<file with the data> [<file for the answer>]]');
   WriteLn('MisihiNano image <ELF file for ARM64> <module>');
   WriteLn('MISIHI_ACCELERATOR=hvf uses the hypervisor of a Mac for modules of its processor.');
   Halt(2);
@@ -121,9 +125,22 @@ begin
   end;
 end;
 
+{ Like an application, whether the module is here or on another computer }
+function Ask(const Folder, Module, Name: string; const Data: RawByteString): RawByteString;
+var
+  Modules: TDeployedModules;
+begin
+  Modules := TDeployedModules.Create(Folder);
+  try
+    Result := Modules.Call(Module, Name, Data);
+  finally
+    Modules.Free;
+  end;
+end;
+
 var
   Data, Answer: RawByteString;
-  Side: Integer;
+  Side, Next: Integer;
 begin
   try
     if (ParamStr(1) = 'image') and (ParamCount = 3) then
@@ -140,14 +157,21 @@ begin
       Data := AnsiChar(Side and $FF) + AnsiChar(Side shr 8) + LoadBytes(ParamStr(3));
       SaveBytes(ParamStr(4), CallModule(ParamStr(2), 'thumbnail', Data));
     end
-    else if (ParamStr(1) = 'call') and (ParamCount in [3..5]) then
+    else if (ParamStr(1) = 'call') and (ParamCount in [3..5]) or
+      (ParamStr(1) = 'ask') and (ParamCount in [4..6]) then
     begin
+      Next := 4;
+      if ParamStr(1) = 'ask' then
+        Next := 5;
       Data := '';
-      if ParamCount > 3 then
-        Data := LoadBytes(ParamStr(4));
-      Answer := CallModule(ParamStr(2), ParamStr(3), Data);
-      if ParamCount > 4 then
-        SaveBytes(ParamStr(5), Answer)
+      if ParamCount >= Next then
+        Data := LoadBytes(ParamStr(Next));
+      if ParamStr(1) = 'ask' then
+        Answer := Ask(ParamStr(2), ParamStr(3), ParamStr(4), Data)
+      else
+        Answer := CallModule(ParamStr(2), ParamStr(3), Data);
+      if ParamCount > Next then
+        SaveBytes(ParamStr(Next + 1), Answer)
       else
         WriteLn(Answer);
     end

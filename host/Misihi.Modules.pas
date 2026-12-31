@@ -1,4 +1,4 @@
-{ The modules that were deployed with this program, by their names.
+(* The modules that were deployed with this program, by their names.
 
   The deployment diagram of Arti Studio puts them into the folder misihi next to the
   program: a folder for each module, and modules.json, which says how each one runs. Only
@@ -12,13 +12,22 @@
   of the new modules does not work, all of the old ones stay. The file state/<process> in
   the new folder says how it went: ok, or failed: and the reason.
 
-  Any number of threads may call. The program needs cthreads as its first unit. }
+  A module can also be on another computer. Then modules.json has its address instead of how it
+  runs, there is no folder for it, and keys.json has the key for that address:
+
+    modules.json: {"version": 1, "modules": {"picture": {"server": "192.168.0.10:7707"}}}
+    keys.json:    {"192.168.0.10:7707": {"client": "shop", "key": "<64 digits>"}}
+
+  Only the user of the program may be able to read keys.json. module is what the other computer
+  calls the module, when that is another name, and timeout is the limit for a call.
+
+  Any number of threads may call. The program needs cthreads as its first unit. *)
 unit Misihi.Modules;
 
 interface
 
 uses
-  SysUtils, Classes, SyncObjs, Misihi.Machine, Misihi.Pool;
+  SysUtils, Classes, SyncObjs, Misihi.Machine, Misihi.Pool, Misihi.Remote;
 
 type
   TDeployedModules = class
@@ -30,11 +39,13 @@ type
     { FLock is for FItems and what is above. FSwapping also keeps others from making pools
       while the modules change, and always comes first. }
     FLock, FSwapping: TCriticalSection;
-    { Name=the settings as JSON, with the pool once there is one }
+    { Name=the settings as JSON, with the pool once there is one. Those of other computers have a
+      TRemoteModule. }
     FItems: TStringList;
     FWatcher: TThread;
     procedure Swap(const Folder: string);
     procedure WriteState(const Folder, Text: string);
+    function Get(const Name: string): TObject;
   public
     { Folder has modules.json. Without that file there are no modules. No machine starts yet. }
     constructor Create(const Folder: string);
@@ -43,7 +54,10 @@ type
     { Starts the machines at the first use. Raises EModule for a module that is not there.
       The pool stays the same one when the modules change. }
     function Pool(const Name: string): TModulePool;
-    { Starts all of them now, so that the first calls do not wait }
+    { Calls a function here or on the other computer. See TModulePool.Call and TRemoteModule.Call }
+    function Call(const Name, Func: string; const Data: RawByteString = ''): RawByteString;
+    { Starts all of them now, so that the first calls do not wait. Those on other computers run
+      already, and are not asked. }
     procedure Start;
     procedure GetNames(List: TStrings);
     { Looks for other modules now, and swaps them. The program does it by itself every
@@ -55,17 +69,19 @@ type
 { Those of this program. The environment variable MISIHI_MODULES may name another folder,
   such as one for tests. }
 function DeployedModules: TDeployedModules;
-{ See TModulePool.Call }
+{ See TDeployedModules.Call }
 function CallModule(const Name, Func: string; const Data: RawByteString = ''): RawByteString;
 
 implementation
 
 uses
-  BaseUnix, fpjson, jsonparser, Misihi.Image, Misihi.Settings;
+  BaseUnix, fpjson, jsonparser, Misihi.Image, Misihi.Settings, Misihi.Tls;
 
 const
   { A deployment looks for this text in the program, to see that it can change its modules. }
   SwapMark: string = 'misihi.modules.swap=1';
+  { And for this one, to see that it can call modules on other computers }
+  RemoteMark: string = 'misihi.modules.remote=1';
 
 type
   TWatcher = class(TThread)
@@ -120,7 +136,7 @@ end;
 
 function CallModule(const Name, Func: string; const Data: RawByteString): RawByteString;
 begin
-  Result := DeployedModules.Pool(Name).Call(Func, Data);
+  Result := DeployedModules.Call(Name, Func, Data);
 end;
 
 { TWatcher }
@@ -165,6 +181,84 @@ begin
   else if Result[1] <> '/' then
     Result := ExtractFilePath(ExcludeTrailingPathDelimiter(Link)) + Result;
   Result := IncludeTrailingPathDelimiter(Result);
+end;
+
+function ReadObject(const FileName: string): TJSONObject;
+var
+  Data: TJSONData;
+begin
+  try
+    Data := GetJSON(LoadBytes(FileName));
+  except
+    { Without the text of the exception, which may have a part of a key }
+    raise EModule.CreateFmt('%s cannot be read.', [FileName]);
+  end;
+  if not (Data is TJSONObject) then
+  begin
+    Data.Free;
+    raise EModule.CreateFmt('%s has to be an object.', [FileName]);
+  end;
+  Result := TJSONObject(Data);
+end;
+
+{ Text is what modules.json says about a module. False if it is one of this computer }
+function IsRemote(const Folder, Name, Text: string; out Settings: TRemoteSettings): Boolean;
+var
+  Data: TJSONData;
+  Json, Keys, Key: TJSONObject;
+  Host: string;
+  Port: Word;
+  I: Integer;
+
+  procedure Need(Condition: Boolean; const Reason: string);
+  begin
+    if not Condition then
+      raise EModule.CreateFmt('%smodules.json: %s: %s', [Folder, Name, Reason]);
+  end;
+
+begin
+  Settings := Default(TRemoteSettings);
+  Data := GetJSON(Text);
+  Keys := nil;
+  try
+    Result := (Data is TJSONObject) and (TJSONObject(Data).Find('server') <> nil);
+    if not Result then Exit;
+    Json := TJSONObject(Data);
+    Settings.Module := Name;
+    Settings.Timeout := 10000;
+    for I := 0 to Json.Count - 1 do
+      if Json.Names[I] = 'timeout' then
+      begin
+        Need((Json.Items[I] is TJSONIntegerNumber) and (Json.Items[I].AsInteger >= 1) and
+          (Json.Items[I].AsInteger <= 24 * 60 * 60 * 1000), 'timeout has to be a number of milliseconds.');
+        Settings.Timeout := Json.Items[I].AsInteger;
+      end
+      else
+      begin
+        Need(Json.Items[I].JSONType = jtString, Json.Names[I] + ' has to be a text.');
+        if Json.Names[I] = 'server' then
+          Settings.Address := Json.Items[I].AsString
+        else if Json.Names[I] = 'module' then
+          Settings.Module := Json.Items[I].AsString
+        else
+          Need(False, Json.Names[I] + ' is unknown for a module on another computer.');
+      end;
+    Need((Settings.Module <> '') and (Length(Settings.Module) <= 255), 'module is no name.');
+    Need(FileExists(Folder + 'keys.json'), 'there is no keys.json with the key for ' + Settings.Address + '.');
+    Keys := ReadObject(Folder + 'keys.json');
+    Key := Keys.Find(Settings.Address, jtObject) as TJSONObject;
+    Need(Key <> nil, 'keys.json has no key for ' + Settings.Address + '.');
+    Settings.Client := Key.Get('client', '');
+    try
+      SplitAddress(Settings.Address, Host, Port);
+      Settings.Key := KeyOf(Key.Get('key', ''));
+    except
+      on E: ETls do Need(False, E.Message);
+    end;
+  finally
+    Keys.Free;
+    Data.Free;
+  end;
 end;
 
 { Changes with the folder and with the list in it. Empty without a list }
@@ -237,7 +331,7 @@ begin
   ReadModules(FFolder, FItems);
   if FItems.Count = 0 then Exit;
   { The compiler leaves out what nobody uses. }
-  if SwapMark = '' then Exit;
+  if (SwapMark = '') or (RemoteMark = '') then Exit;
   WriteState(FFolder, 'ok');
   FWatcher := TWatcher.Create(Self);
 end;
@@ -275,11 +369,12 @@ begin
   end;
 end;
 
-function TDeployedModules.Pool(const Name: string): TModulePool;
+function TDeployedModules.Get(const Name: string): TObject;
 var
   Settings: string;
+  Remote: TRemoteSettings;
 
-  function Find: TModulePool;
+  function Find: TObject;
   var
     I: Integer;
   begin
@@ -290,7 +385,7 @@ var
         raise EModule.CreateFmt('This program has no module %s. The deployment diagram says ' +
           'which ones it may call.', [Name]);
       Settings := FItems.ValueFromIndex[I];
-      Result := TModulePool(FItems.Objects[I]);
+      Result := FItems.Objects[I];
     finally
       FLock.Leave;
     end;
@@ -304,7 +399,10 @@ begin
     { Another thread may have made it by now. }
     Result := Find;
     if Result <> nil then Exit;
-    Result := TModulePool.Create(FFolder + Name, Settings);
+    if IsRemote(FFolder, Name, Settings, Remote) then
+      Result := TRemoteModule.Create(Remote)
+    else
+      Result := TModulePool.Create(FFolder + Name, Settings);
     FLock.Enter;
     FItems.Objects[FItems.IndexOfName(Name)] := Result;
     FLock.Leave;
@@ -313,12 +411,35 @@ begin
   end;
 end;
 
+function TDeployedModules.Pool(const Name: string): TModulePool;
+var
+  Item: TObject;
+begin
+  Item := Get(Name);
+  if not (Item is TModulePool) then
+    raise EModule.CreateFmt('The module %s is on another computer.', [Name]);
+  Result := TModulePool(Item);
+end;
+
+function TDeployedModules.Call(const Name, Func: string; const Data: RawByteString): RawByteString;
+var
+  Item: TObject;
+begin
+  Item := Get(Name);
+  if Item is TRemoteModule then
+    Result := TRemoteModule(Item).Call(Func, Data)
+  else
+    Result := TModulePool(Item).Call(Func, Data);
+end;
+
 { The callers have FSwapping. After an exception everything is as before. }
 procedure TDeployedModules.Swap(const Folder: string);
 var
   Items, Swapped: TStringList;
-  Made: TList;
-  Old: TModulePool;
+  Made, Others: TList;
+  Old: TObject;
+  Remote: TRemoteSettings;
+  Remotes: array of TRemoteSettings;
   I, Before: Integer;
   Name, Settings: string;
 begin
@@ -326,6 +447,8 @@ begin
   Items.CaseSensitive := True;
   Swapped := TStringList.Create;
   Made := TList.Create;
+  Others := TList.Create;
+  Remotes := nil;
   try
     try
       ReadModules(Folder, Items);
@@ -340,14 +463,29 @@ begin
         Before := FItems.IndexOfName(Name);
         Old := nil;
         if Before >= 0 then
-          Old := TModulePool(FItems.Objects[Before]);
+          Old := FItems.Objects[Before];
         Items.Objects[I] := Old;
+        { Running calls still need what is there. }
+        if IsRemote(Folder, Name, Settings, Remote) then
+        begin
+          if Old is TModulePool then
+            raise EModule.CreateFmt('The module %s cannot go to another computer while the program runs.', [Name]);
+          if Old <> nil then
+          begin
+            { It cannot fail any more, so it comes last. }
+            Others.Add(Old);
+            Remotes := Concat(Remotes, [Remote]);
+          end;
+          Continue;
+        end;
+        if Old is TRemoteModule then
+          raise EModule.CreateFmt('The module %s cannot come from another computer while the program runs.', [Name]);
         if (Before >= 0) and (Folder <> FFolder) and (FItems.ValueFromIndex[Before] = Settings) and
           SameModule(FFolder + Name, Folder + Name) then
           Continue;
         if Old <> nil then
         begin
-          Old.HotSwap(Folder + Name, Settings);
+          TModulePool(Old).HotSwap(Folder + Name, Settings);
           Swapped.Add(FItems[Before]);
           Swapped.Objects[Swapped.Count - 1] := Old;
         end
@@ -369,11 +507,14 @@ begin
         TModulePool(Made[I]).Free;
       raise;
     end;
+    for I := 0 to Others.Count - 1 do
+      TRemoteModule(Others[I]).Change(Remotes[I]);
     FLock.Enter;
     FItems.Assign(Items);
     FFolder := Folder;
     FLock.Leave;
   finally
+    Others.Free;
     Made.Free;
     Swapped.Free;
     Items.Free;
@@ -384,6 +525,7 @@ function TDeployedModules.Refresh: Boolean;
 var
   Folder, Look, Text: string;
   I: Integer;
+  Remote: TRemoteSettings;
 begin
   Result := False;
   FSwapping.Enter;
@@ -402,7 +544,10 @@ begin
       end;
       Text := 'ok';
       for I := 0 to FItems.Count - 1 do
-        Text := Text + #10 + FItems.Names[I] + ' ' + LoadModule(Folder + FItems.Names[I]).Version;
+        if IsRemote(Folder, FItems.Names[I], FItems.ValueFromIndex[I], Remote) then
+          Text := Text + #10 + FItems.Names[I] + ' on ' + Remote.Address
+        else
+          Text := Text + #10 + FItems.Names[I] + ' ' + LoadModule(Folder + FItems.Names[I]).Version;
       WriteState(Folder, Text);
     except
       on E: Exception do
@@ -425,7 +570,7 @@ begin
   try
     GetNames(Names);
     for I := 0 to Names.Count - 1 do
-      Pool(Names[I]);
+      Get(Names[I]);
   finally
     Names.Free;
   end;

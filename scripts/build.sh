@@ -1,5 +1,5 @@
 #!/bin/sh
-# Compiles the program MisihiNano and the module Picture.
+# Compiles the programs MisihiNano and MisihiServe, and the module Picture.
 # Usage: scripts/build.sh [x86_64] [aarch64]     without a name: both processors
 # build/modules/Picture is the folder that Misihi.Pool takes.
 # FPC_A64 is the directory of a cross compiler for aarch64-linux.
@@ -7,6 +7,7 @@ set -e
 cd "$(dirname "$0")/.."
 mkdir -p build/host
 fpc -Mdelphi -Fcutf8 -O2 -gl -vew -vm4104,4105,5024 -Fuhost -FUbuild/host -FEbuild MisihiNano.dpr
+fpc -Mdelphi -Fcutf8 -O2 -gl -vew -vm4104,4105,5024 -Fuhost -FUbuild/host -FEbuild host/MisihiServe.dpr
 [ $# -gt 0 ] || set -- x86_64 aarch64
 FOLDER=build/modules/Picture
 mkdir -p "$FOLDER"
