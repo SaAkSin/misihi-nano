@@ -4,7 +4,7 @@ unit MachineTest;
 interface
 
 uses
-  SysUtils, Classes, DateUtils, FPImage, FPReadJPEG, FPWriteJPEG, FPWritePNG, fpjson, jsonparser,
+  SysUtils, Classes, DateUtils, Process, FPImage, FPReadJPEG, FPWriteJPEG, FPWritePNG, fpjson, jsonparser,
   TestFramework, Misihi.Image, Misihi.Machine;
 
 type
@@ -23,7 +23,7 @@ type
     procedure TestLargeMessages;
     procedure TestExceptionsAreAnswers;
     procedure TestThumbnail;
-    procedure TestSameAsProcess;
+    procedure TestSameEverywhere;
     procedure TestBrokenPicture;
     procedure TestNoMemoryIsAnException;
     procedure TestMemoryStaysTheSame;
@@ -77,15 +77,17 @@ begin
   Result := #$40#$01 + Source;
 end;
 
-{ In milliseconds, from /proc }
+{ In milliseconds }
 function ProcessorTime(ProcessId: Integer): Int64;
 var
   Parts: TStringList;
   Text: string;
+  I: Integer;
 begin
-  Text := '';
+  Result := 0;
   Parts := TStringList.Create;
   try
+    {$ifdef LINUX}
     { A file in /proc has no size. }
     Parts.LoadFromFile(Format('/proc/%d/stat', [ProcessId]));
     Text := Parts.Text;
@@ -93,16 +95,34 @@ begin
     Parts.StrictDelimiter := True;
     Parts.DelimitedText := Copy(Text, LastDelimiter(')', Text) + 2, MaxInt);
     Result := (StrToInt64(Parts[11]) + StrToInt64(Parts[12])) * 10;
+    {$else}
+    { ps of a Mac writes minutes:seconds.hundredths. }
+    if not RunCommand('/bin/ps', ['-o', 'time=', '-p', IntToStr(ProcessId)], Text) then
+      raise Exception.Create('ps does not know the machine.');
+    Parts.Delimiter := ':';
+    Parts.DelimitedText := StringReplace(Trim(Text), '.', ':', []);
+    if Parts.Count < 3 then
+      raise Exception.Create('The time of ps cannot be read: ' + Text);
+    for I := 0 to Parts.Count - 2 do
+      Result := Result * 60 + StrToInt64(Parts[I]);
+    Result := Result * 1000 + StrToInt64(Parts[Parts.Count - 1]) * 10;
+    {$endif}
   finally
     Parts.Free;
   end;
 end;
 
+{ MISIHI_ACCELERATOR is for the modules of the processor of this computer. }
 procedure TMachineTest.Start(Cpu: TModuleCpu; Memory: Integer);
+var
+  Accelerator: string;
 begin
+  Accelerator := '';
+  if Cpu = HostCpu then
+    Accelerator := GetEnvironmentVariable('MISIHI_ACCELERATOR');
   FreeAndNil(FMachine);
   FCpu := Cpu;
-  FMachine := TMachine.Create(ModuleFile(Cpu), Memory);
+  FMachine := TMachine.Create(ModuleFile(Cpu), Memory, Accelerator);
 end;
 
 procedure TMachineTest.TearDown;
@@ -227,39 +247,41 @@ begin
   end;
 end;
 
-procedure TMachineTest.TestSameAsProcess;
-{$if defined(LINUX) and defined(CPUX86_64)}
+{ Both processors make the same file, and so does a process where modules can be one. }
+procedure TMachineTest.TestSameEverywhere;
 var
   Cpu: TModuleCpu;
+  {$if defined(LINUX) and defined(CPUX86_64)}
   Other: TModuleProcess;
+  {$endif}
   Kind: Integer;
   Source, Expected: RawByteString;
 begin
-  Other := TModuleProcess.Create(ModuleFile(mcX64));
-  try
-    for Kind := 0 to 1 do
-    begin
-      if Kind = 0 then
-        Source := Request(Picture(500, 700, TFPWriterPNG.Create))
-      else
-        Source := Request(Picture(700, 500, TFPWriterJPEG.Create));
+  for Kind := 0 to 1 do
+  begin
+    if Kind = 0 then
+      Source := Request(Picture(500, 700, TFPWriterPNG.Create))
+    else
+      Source := Request(Picture(700, 500, TFPWriterJPEG.Create));
+    Expected := '';
+    {$if defined(LINUX) and defined(CPUX86_64)}
+    Other := TModuleProcess.Create(ModuleFile(mcX64));
+    try
       Expected := Other.Call('thumbnail', Source);
-      for Cpu := Low(TModuleCpu) to High(TModuleCpu) do
-      begin
-        Start(Cpu);
-        CheckTrue(FMachine.Call('thumbnail', Source, 30000) = Expected, CpuNames[Cpu]);
-      end;
+    finally
+      Other.Free;
     end;
-  finally
-    Other.Free;
+    {$endif}
+    for Cpu := Low(TModuleCpu) to High(TModuleCpu) do
+    begin
+      Start(Cpu);
+      if Expected = '' then
+        Expected := FMachine.Call('thumbnail', Source, 30000)
+      else
+        CheckTrue(FMachine.Call('thumbnail', Source, 30000) = Expected, CpuNames[Cpu]);
+    end;
   end;
 end;
-{$else}
-begin
-  { A module only runs as a process on x86-64 Linux. }
-  CheckTrue(True);
-end;
-{$endif}
 
 procedure TMachineTest.TestBrokenPicture;
 var
@@ -369,10 +391,9 @@ begin
 end;
 
 procedure TMachineTest.TestWaitingTakesNoProcessor;
-{$ifdef LINUX}
 var
   Cpu: TModuleCpu;
-  Before: Int64;
+  Before, Time: Int64;
 begin
   for Cpu := Low(TModuleCpu) to High(TModuleCpu) do
   begin
@@ -380,15 +401,10 @@ begin
     FMachine.Call('echo');
     Before := ProcessorTime(FMachine.ProcessId);
     Sleep(1000);
-    CheckTrue(ProcessorTime(FMachine.ProcessId) - Before <= 50, CpuNames[Cpu]);
+    Time := ProcessorTime(FMachine.ProcessId) - Before;
+    CheckTrue(Time <= 50, Format('%s: %d ms', [CpuNames[Cpu], Time]));
   end;
 end;
-{$else}
-begin
-  { It reads /proc. }
-  CheckTrue(True);
-end;
-{$endif}
 
 initialization
   RegisterTest(TMachineTest.Suite);
