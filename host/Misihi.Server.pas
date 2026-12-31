@@ -35,7 +35,7 @@ type
     procedure ReadSettings(const Text: string);
     function FindKey(const Name: string; out Key: RawByteString): Boolean;
     function Answer(const Client: string; const Request: RawByteString;
-      Progress: TModuleProgress): RawByteString;
+      Progress: TModuleProgress; Source: TModuleSource): RawByteString;
     procedure Enter(Thread: TThread);
     procedure Leave(Thread: TThread; Known: Boolean);
     procedure Arrived(Socket: Integer);
@@ -94,6 +94,8 @@ type
     { Sends all of it. See Serve }
     procedure Send(const Text: RawByteString);
     procedure Progress(Percent: Integer);
+    { Asks the caller for a part of its source }
+    function Part(Offset: Int64; Count: Integer): RawByteString;
   protected
     procedure Execute; override;
   end;
@@ -184,6 +186,29 @@ begin
   Send(Bytes4(2) + AnsiChar(akProgress) + AnsiChar(Percent));
 end;
 
+function TConnectionThread.Part(Offset: Int64; Count: Integer): RawByteString;
+var
+  Head: RawByteString;
+  Size: LongWord;
+  At_, N: Integer;
+begin
+  Head := Bytes4(13) + AnsiChar(akPart) + Bytes4(Offset and $FFFFFFFF) + Bytes4(Offset shr 32) + Bytes4(Count);
+  Send(Head);
+  FChannel.Receive(@Size, 4, GetTickCount64 + StallTime);
+  if LEtoN(Size) <> LongWord(Count) then
+    raise EModule.Create('The caller has not sent what the module wants to read.');
+  SetLength(Result, Count);
+  At_ := 1;
+  while At_ <= Count do
+  begin
+    N := Count - At_ + 1;
+    if N > Block then
+      N := Block;
+    FChannel.Receive(@Result[At_], N, GetTickCount64 + StallTime);
+    Inc(At_, N);
+  end;
+end;
+
 procedure TConnectionThread.Serve;
 var
   Size: LongWord;
@@ -251,7 +276,7 @@ begin
     Inc(FServer.FWorking);
     FServer.FLock.Leave;
     try
-      Reply := FServer.Answer(FChannel.Name, Request, Progress);
+      Reply := FServer.Answer(FChannel.Name, Request, Progress, Part);
       Request := '';
       Reply := Bytes4(Length(Reply)) + Reply;
       Send(Reply);
@@ -458,9 +483,10 @@ begin
 end;
 
 function TModuleServer.Answer(const Client: string; const Request: RawByteString;
-  Progress: TModuleProgress): RawByteString;
+  Progress: TModuleProgress; Source: TModuleSource): RawByteString;
 var
   At_: Integer;
+  SourceSize: Int64;
   Time: LongWord;
   Module, Func: string;
 
@@ -486,9 +512,9 @@ begin
   try
     if Ord(Request[1]) = CallVersion then
       Progress := nil
-    else if Ord(Request[1]) <> ProgressVersion then
+    else if (Ord(Request[1]) <> ProgressVersion) and (Ord(Request[1]) <> SourceVersion) then
       raise EModule.CreateFmt('The server only knows calls up to version %d. Bring both sides to the same misihi-nano.',
-        [ProgressVersion]);
+        [SourceVersion]);
     if Length(Request) < 5 then
       raise EModule.Create('The call cannot be read.');
     Move(Request[2], Time, 4);
@@ -499,11 +525,25 @@ begin
     { The same answer for modules that are not there, so that nobody can look for them }
     if TClient(FClients.Objects[FClients.IndexOf(Client)]).Modules.IndexOf(Module) < 0 then
       raise EModule.CreateFmt('%s may not call a module %s here.', [Client, Module]);
+    SourceSize := 0;
+    if Ord(Request[1]) = SourceVersion then
+    begin
+      if At_ + 7 > Length(Request) then
+        raise EModule.Create('The call cannot be read.');
+      Move(Request[At_], SourceSize, 8);
+      SourceSize := LEtoN(SourceSize);
+      if SourceSize < 0 then
+        raise EModule.Create('The call cannot be read.');
+      Inc(At_, 8);
+    end
+    else
+      Source := nil;
     if Time < 1 then
       Time := 1;
     if Time > 24 * 60 * 60 * 1000 then
       Time := 24 * 60 * 60 * 1000;
-    Result := Said(akAnswer, FModules.Pool(Module).Call(Func, Copy(Request, At_, MaxInt), Time, Progress));
+    Result := Said(akAnswer, FModules.Pool(Module).Call(Func, Copy(Request, At_, MaxInt), Time, Progress,
+      Source, SourceSize));
     if Length(Result) > MaxMessage then
       raise EModule.Create('The answer of the module is too large.');
   except

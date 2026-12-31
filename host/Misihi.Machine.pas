@@ -25,6 +25,10 @@ type
     number grows, and only if the function of the module uses Report. An exception in it ends
     the module and leaves Call. }
   TModuleProgress = procedure(Percent: Integer) of object;
+  { Gives a part of data that the module reads during the call, wherever it wants. Offset begins
+    with 0, Count is up to 1 MB, and all of it has to come. It comes in the thread of the call,
+    and an exception in it ends the module and leaves Call. }
+  TModuleSource = function(Offset: Int64; Count: Integer): RawByteString of object;
 
   TRunningModule = class
   private
@@ -41,7 +45,8 @@ type
     procedure Send(P: PByte; Count: SizeInt; Limit: QWord);
     procedure Gone;
     function Exchange(const Name: string; const Data: RawByteString; Limit: QWord;
-      Progress: TModuleProgress): RawByteString;
+      Progress: TModuleProgress; Source: TModuleSource = nil; SourceSize: Int64 = 0;
+      Timeout: Integer = 0): RawByteString;
   protected
     { Runs in the new process, before its program }
     procedure Forked(Sender: TObject); virtual;
@@ -53,9 +58,11 @@ type
     constructor Create;
     destructor Destroy; override;
     { Raises EModuleFailed, EModuleGone or EModuleTimeout. After the last two only Free
-      is of use. }
+      is of use. With a source the timeout begins again with each MB that the module reads, until
+      it has read twice as much as there is. So it fits for sources of any size. }
     function Call(const Name: string; const Data: RawByteString = '';
-      Timeout: Integer = 10000; Progress: TModuleProgress = nil): RawByteString;
+      Timeout: Integer = 10000; Progress: TModuleProgress = nil;
+      Source: TModuleSource = nil; SourceSize: Int64 = 0): RawByteString;
     { Ends the module at once }
     procedure Stop;
     function Running: Boolean;
@@ -330,9 +337,10 @@ begin
 end;
 
 function TRunningModule.Call(const Name: string; const Data: RawByteString;
-  Timeout: Integer; Progress: TModuleProgress): RawByteString;
+  Timeout: Integer; Progress: TModuleProgress; Source: TModuleSource; SourceSize: Int64): RawByteString;
 var
   Limit: QWord;
+  Size: RawByteString;
 begin
   if (Name = '') or (Length(Name) > 255) then
     raise EModule.Create('The name of a function has 1 to 255 bytes.');
@@ -352,16 +360,32 @@ begin
       on EModuleFailed do ;
     end;
   end;
-  Result := Exchange(Name, Data, Limit, Progress);
+  if Assigned(Source) then
+  begin
+    SetLength(Size, 8);
+    SourceSize := NtoLE(SourceSize);
+    Move(SourceSize, Size[1], 8);
+    SourceSize := LEtoN(SourceSize);
+    try
+      Exchange('misihi.source', Size, Limit, nil);
+    except
+      on EModuleFailed do
+        raise EModuleFailed.Create('The module is too old to read from a source. Build it again.');
+    end;
+  end;
+  Result := Exchange(Name, Data, Limit, Progress, Source, SourceSize, Timeout);
 end;
 
 function TRunningModule.Exchange(const Name: string; const Data: RawByteString; Limit: QWord;
-  Progress: TModuleProgress): RawByteString;
+  Progress: TModuleProgress; Source: TModuleSource; SourceSize: Int64; Timeout: Integer): RawByteString;
+const
+  MB = 1024 * 1024;
 var
-  Size: LongWord;
+  Size, Count: LongWord;
   Status: Byte;
   Head: RawByteString;
   Last: Integer;
+  Offset, Given: Int64;
 
   procedure NoAnswer;
   begin
@@ -378,12 +402,41 @@ begin
   if Data <> '' then
     Send(@Data[1], Length(Data), Limit);
   Last := -1;
+  Given := 0;
   repeat
     Receive(@Size, 4, Limit);
     Size := LEtoN(Size);
     if (Size < 1) or (Size > MaxAnswer) then
       NoAnswer;
     Receive(@Status, 1, Limit);
+    if Status = 3 then
+    begin
+      if (Size <> 13) or not Assigned(Source) then
+        NoAnswer;
+      Receive(@Offset, 8, Limit);
+      Receive(@Count, 4, Limit);
+      Offset := LEtoN(Offset);
+      Count := LEtoN(Count);
+      { The module may be in the hands of the file that it looks at. }
+      if (Count < 1) or (Count > MB) or (Offset < 0) or (Offset > SourceSize - Count) then
+        NoAnswer;
+      try
+        Head := Source(Offset, Count);
+        if Length(Head) <> Count then
+          raise EModule.Create('The source has not given what the module wants to read.');
+      except
+        Stop;
+        raise;
+      end;
+      { The time that the source takes is not that of the module. }
+      if (Given div MB <> (Given + Count) div MB) and (Given <= 2 * SourceSize) then
+        Limit := GetTickCount64 + QWord(Timeout);
+      Inc(Given, Count);
+      Size := NtoLE(Count);
+      Send(@Size, 4, Limit);
+      Send(@Head[1], Count, Limit);
+      Continue;
+    end;
     if Status <> 2 then Break;
     if Size <> 2 then
       NoAnswer;

@@ -28,6 +28,13 @@ type
     procedure TestOfficeWithMore;
     procedure TestText;
     procedure TestOthers;
+    procedure TestSettings;
+    procedure TestTypesOnRequest;
+    procedure TestSvg;
+    procedure TestOldDocuments;
+    procedure TestMacrosOnRequest;
+    procedure TestLargeArchive;
+    procedure TestReadsOnlyWhatItNeeds;
     procedure TestEveryCutIsNoCrash;
     procedure TestProgress;
   end;
@@ -35,10 +42,22 @@ type
 { A picture of so many pixels, as BMP, GIF, JPEG or PNG }
 function MakePicture(const Kind: string; Width: Integer = 40; Height: Integer = 30): RawByteString;
 
+type
+  { A film of 100 GB, whose list is at the end. Only the ends are more than zeros. }
+  TFilm = class
+  private
+    FHead, FTail: RawByteString;
+  public
+    Size, Given: Int64;
+    constructor Create;
+    procedure Read(Offset: Int64; out Buffer; Count: Integer);
+    function Part(Offset: Int64; Count: Integer): RawByteString;
+  end;
+
 implementation
 
 uses
-  FPImage, FPWriteBMP, FPWriteJPEG, FPWritePNG, fpjson, jsonparser, paszlib;
+  Math, FPImage, FPWriteBMP, FPWriteJPEG, FPWritePNG, fpjson, jsonparser, paszlib;
 
 const
   Rels = '<Relationships><Relationship Id="r1" Type="http://schemas.openxmlformats.org/' +
@@ -144,10 +163,169 @@ begin
     #10'endstream endobj');
 end;
 
+{ The answer of CheckFile, as Extension or the reason }
+type
+  TMemory = class
+    Data: RawByteString;
+    procedure Read(Offset: Int64; out Buffer; Count: Integer);
+  end;
+
+procedure TMemory.Read(Offset: Int64; out Buffer; Count: Integer);
+begin
+  if (Offset < 0) or (Count < 1) or (Offset + Count > Length(Data)) then
+    raise ERangeError.Create('It reads what is not there.');
+  Move(Data[Offset + 1], Buffer, Count);
+end;
+
+function With_(const Allow, Block, Name: string; const Data: RawByteString): string;
+var
+  Memory: TMemory;
+  Json: TJSONObject;
+begin
+  Memory := TMemory.Create;
+  Json := TJSONObject.Create(['name', Name, 'allow', Allow, 'block', Block]);
+  try
+    Memory.Data := Data;
+    Result := CheckFile(Json.AsJSON, Length(Data), Memory.Read);
+    FreeAndNil(Json);
+    Json := GetJSON(Result) as TJSONObject;
+    if Json.Get('ok', False) then
+      Result := Json.Get('extension', '')
+    else
+      Result := Json.Get('reason', '');
+  finally
+    Json.Free;
+    Memory.Free;
+  end;
+end;
+
+function Big(Value: LongWord): RawByteString;
+begin
+  Result := AnsiChar(Value shr 24) + AnsiChar(Value shr 16 and $FF) + AnsiChar(Value shr 8 and $FF) +
+    AnsiChar(Value and $FF);
+end;
+
+{ An archive with the other end that there is beyond 4 GB. Count is what the usual end says. }
+function MakeWideZip(Count: Integer = $FFFF): RawByteString;
+var
+  Start, Stop: Integer;
+
+  function Wide(Value: Integer): RawByteString;
+  begin
+    Result := Little(Value, 4) + Little(0, 4);
+  end;
+
+begin
+  Result := MakeZip(['a', 'hello', 'b', 'world']);
+  Stop := Pos('PK'#5#6, Result) - 1;
+  Start := Pos('PK'#1#2, Result) - 1;
+  Result := Copy(Result, 1, Stop) + 'PK'#6#6 + Wide(44) + Little($2D, 4) + Wide(0) + Wide(2) + Wide(2) +
+    Wide(Stop - Start) + Wide(Start) + 'PK'#6#7 + Little(0, 4) + Wide(Stop) + Little(1, 4) +
+    'PK'#5#6 + Little(0, 4) + Little(Count, 2) + Little(Count, 2) + StringOfChar(#$FF, 8) + Little(0, 2);
+end;
+
+{ An old document: a head, the table of sectors, the list with these names, and small parts }
+function MakeOle(const Names: array of string; const Header: RawByteString): RawByteString;
+var
+  I: Integer;
+  Letter: Char;
+  Item: RawByteString;
+begin
+  Result := #$D0#$CF#$11#$E0#$A1#$B1#$1A#$E1 + StringOfChar(#0, 16) + Little($3E, 2) + Little(3, 2) +
+    Little($FFFE, 2) + Little(9, 2) + Little(6, 2) + StringOfChar(#0, 10) + Little(1, 4) + Little(1, 4) +
+    Little(0, 4) + Little(4096, 4) + Little($FFFFFFFE, 4) + Little(0, 4) + Little($FFFFFFFE, 4) +
+    Little(0, 4) + Little(0, 4) + StringOfChar(#$FF, 108 * 4);
+  Result := Result + Little($FFFFFFFD, 4) + Little($FFFFFFFE, 4) + Little($FFFFFFFE, 4) +
+    StringOfChar(#$FF, 125 * 4);
+  for I := -1 to 2 do
+  begin
+    Item := '';
+    if I < 0 then
+      for Letter in 'Root Entry' do
+        Item := Item + Letter + #0
+    else if I <= High(Names) then
+      for Letter in Names[I] do
+        Item := Item + Letter + #0;
+    Item := Item + StringOfChar(#0, 64 - Length(Item)) + Little(Length(Item) + 2, 2);
+    if I < 0 then
+      Item := Item + #5
+    else if I <= High(Names) then
+      Item := Item + #2
+    else
+      Item := Item + #0;
+    Item := Item + StringOfChar(#0, 49);
+    if I < 0 then
+      Item := Item + Little(2, 4)
+    else
+      Item := Item + Little(0, 4);
+    Result := Result + Item + StringOfChar(#0, 8);
+  end;
+  Result := Result + Header + StringOfChar(#0, 512 - Length(Header));
+end;
+
+function HwpHead(Flags: LongWord): RawByteString;
+begin
+  Result := 'HWP Document File' + StringOfChar(#0, 15) + Little($05000300, 4) + Little(Flags, 4);
+end;
+
+{ TFilm }
+
+constructor TFilm.Create;
+const
+  Middle: Int64 = Int64(100) * 1024 * 1024 * 1024;
+begin
+  inherited Create;
+  FHead := Big(16) + 'ftypisom'#0#0#2#0 + Big(1) + 'mdat' + Big(Middle shr 32) + Big(Middle and $FFFFFFFF);
+  FTail := Big(16) + 'moov12345678';
+  Size := 16 + Middle + Length(FTail);
+end;
+
+procedure TFilm.Read(Offset: Int64; out Buffer; Count: Integer);
+var
+  Text: RawByteString;
+begin
+  Text := Part(Offset, Count);
+  Move(Text[1], Buffer, Count);
+end;
+
+function TFilm.Part(Offset: Int64; Count: Integer): RawByteString;
+var
+  I: Integer;
+begin
+  Inc(Given, Count);
+  Result := StringOfChar(#0, Count);
+  if Offset < Length(FHead) then
+    for I := Offset + 1 to Length(FHead) do
+      Result[I - Offset] := FHead[I];
+  for I := 1 to Length(FTail) do
+    if (Size - Length(FTail) + I > Offset) and (Size - Length(FTail) + I <= Offset + Count) then
+      Result[Size - Length(FTail) + I - Offset] := FTail[I];
+end;
+
 procedure Tell(Percent: Integer);
 begin
   ToldOnlyMore := ToldOnlyMore and (Percent >= Told) and (Percent <= 100);
   Told := Percent;
+end;
+
+{ The sums of a PNG, so that a changed one gets further than to them }
+procedure MendPng(var Data: RawByteString);
+var
+  At, Size: Int64;
+  Sum: LongWord;
+begin
+  At := 9;
+  while At + 11 <= Length(Data) do
+  begin
+    Size := Ord(Data[At]) shl 24 or Ord(Data[At + 1]) shl 16 or Ord(Data[At + 2]) shl 8 or Ord(Data[At + 3]);
+    if At + 11 + Size > Length(Data) then Exit;
+    Sum := crc32(crc32(0, nil, 0), @Data[At + 4], Size + 4);
+    Data[At + 8 + Size] := AnsiChar(Sum shr 24);
+    Data[At + 9 + Size] := AnsiChar(Sum shr 16 and $FF);
+    Data[At + 10 + Size] := AnsiChar(Sum shr 8 and $FF);
+    Data[At + 11 + Size] := AnsiChar(Sum and $FF);
+    Inc(At, 12 + Size);
+  end;
 end;
 
 { TUploadChecksTest }
@@ -211,8 +389,15 @@ begin
 end;
 
 procedure TUploadChecksTest.TestTooManyPixels;
+var
+  Data: RawByteString;
 begin
   Bad('gif', 'GIF89a'#$FF#$FF#$FF#$FF#0#0#0';', rsTooLarge);
+  { The product of the two is no longer a number of 64 bits. }
+  Data := MakePicture('png');
+  FillChar(Data[17], 8, $FF);
+  MendPng(Data);
+  Bad('png', Data, rsTooLarge);
 end;
 
 procedure TUploadChecksTest.TestFileBehindThePicture;
@@ -342,36 +527,204 @@ begin
   Bad('a.txt', 'a'#$FF#$FF, rsUnsupported);
   { Browsers would run it. }
   Bad('a.html', '<p>hello</p>', rsUnsupported);
-  Bad('a.svg', '<svg/>', rsUnsupported);
 end;
 
 procedure TUploadChecksTest.TestOthers;
 begin
   Bad('a.txt', '', rsEmpty);
-  Bad('a.exe', 'MZ'#0#1, rsUnsupported);
+  Bad('a.exe', 'MZ'#0#1, rsNotAllowed);
   Bad('a.jpg', '<script>alert(1)</script>', rsUnsupported);
 end;
 
-{ With checks for ranges on, a wrong index would be an exception. }
+procedure TUploadChecksTest.TestSettings;
+var
+  Png: RawByteString;
+begin
+  Png := MakePicture('png');
+  CheckEquals('png', With_('default', '', 'a', Png));
+  CheckEquals('png', With_('images', '', 'a', Png));
+  CheckEquals('png', With_('PDF, png', '', 'a', Png));
+  CheckEquals(rsNotAllowed, With_('pdf', '', 'a', Png));
+  CheckEquals(rsNotAllowed, With_('', '', 'a', Png));
+  CheckEquals(rsNotAllowed, With_('default', 'png', 'a', Png));
+  CheckEquals(rsNotAllowed, With_('png', 'images', 'a', Png));
+  CheckEquals(rsNotAllowed, With_('*', 'png', 'a', Png));
+  CheckEquals(rsSettings, With_('pgn', '', 'a', Png));
+  CheckEquals(rsSettings, With_('default', 'exee', 'a', Png));
+  { What it is decides, and not its name. }
+  CheckEquals(rsNotAllowed, With_('jpg', '', 'a.jpg', Png));
+  CheckEquals(rsUnsupported, With_('default', '', 'a.xyz', 'a'#0'b'));
+  CheckEquals('bin', With_('*', '', 'a.xyz', 'a'#0'b'));
+  CheckEquals('bin', With_('*', '', 'a.html', '<p>hello</p>'));
+  CheckEquals(rsUnsupported, With_('*', 'bin', 'a.xyz', 'a'#0'b'));
+  { All types, but not broken ones }
+  CheckEquals(rsBroken, With_('*', '', 'a', Copy(Png, 1, 100)));
+  Check(Pos('"settings"', CheckFile('{"allow": 1}', 5, nil)) > 0);
+  Check(Pos('"settings"', CheckFile('{"other": ""}', 5, nil)) > 0);
+  Check(Pos('"settings"', CheckFile('[', 5, nil)) > 0);
+end;
+
+procedure TUploadChecksTest.TestTypesOnRequest;
+
+  procedure Look(const Extension, Name: string; const Data: RawByteString);
+  begin
+    CheckEquals(rsNotAllowed, With_('default', '', Name, Data));
+    CheckEquals(Extension, With_(Extension, '', Name, Data));
+  end;
+
+begin
+  Look('mp4', 'a', Big(16) + 'ftypisom'#0#0#0#0 + Big(8) + 'moov');
+  Look('heic', 'a', Big(20) + 'ftypmif1'#0#0#0#0'heic' + Big(8) + 'meta');
+  Look('avif', 'a', Big(20) + 'ftypmif1'#0#0#0#0'avif' + Big(8) + 'meta');
+  Look('exe', 'a.txt', 'MZ'#0#1);
+  Look('elf', 'a', #$7F'ELF');
+  Look('gz', 'a', #$1F#$8B#8);
+  Look('mp3', 'a.mp3', #$FF#$FB#$90#0#0);
+  CheckEquals(rsBroken, With_('*', '', 'a', Big(16) + 'ftypisom'#0#0#0#0 + Big(80) + 'moov'));
+  CheckEquals(rsBroken, With_('*', '', 'a', Big(16) + 'ftypisom'#0#0#0#0));
+end;
+
+procedure TUploadChecksTest.TestSvg;
+var
+  Middle: string;
+begin
+  CheckEquals(rsNotAllowed, With_('images', '', 'a.svg', '<svg/>'));
+  for Middle in TArray<string>.Create('', '<a href="https://example.com">x</a>', '<use href="#a"/>',
+    '<text>turn on x = 1</text>', '<g fill="url(#a)"/>', '<image href="data:image/png;base64,AA"/>') do
+    CheckEquals('svg', With_('svg', '', 'a', '<?xml version="1.0"?><svg xmlns="x">' + Middle + '</svg>'), Middle);
+  for Middle in TArray<string>.Create('<script>1</script>', '<x:SCRIPT/>', '<g onload="x"/>',
+    '<g/onload=x>', '<g a=">" onclick = "x"/>', '<a href="java&#x73;cript:x"/>', '<a href="java&#10;script:x"/>',
+    '<image href="http://example.com/a"/>', '<style>@import "x"</style>', '<g fill="url( ''http://x'')"/>',
+    '<foreignObject/>', '<image href="data:image/svg+xml,x"/>') do
+    CheckEquals(rsActive, With_('svg', '', 'a', '<svg xmlns="x">' + Middle + '</svg>'), Middle);
+end;
+
+procedure TUploadChecksTest.TestOldDocuments;
+var
+  Hwp: RawByteString;
+begin
+  Hwp := MakeOle(['FileHeader', 'BodyText'], HwpHead(1));
+  CheckEquals(rsNotAllowed, With_('default', '', 'a', Hwp));
+  CheckEquals('hwp', With_('hwp', '', 'a', Hwp));
+  CheckEquals(rsEncrypted, With_('hwp', '', 'a', MakeOle(['FileHeader', 'BodyText'], HwpHead(3))));
+  CheckEquals(rsBroken, With_('hwp', '', 'a', MakeOle(['FileHeader', 'BodyText'], 'x')));
+  CheckEquals('doc', With_('documents', '', 'a', MakeOle(['WordDocument'], '')));
+  CheckEquals('xls', With_('documents', '', 'a', MakeOle(['Workbook'], '')));
+  CheckEquals(rsActive, With_('documents', '', 'a', MakeOle(['Workbook', '_VBA_PROJECT_CUR'], '')));
+  CheckEquals(rsEncrypted, With_('*', '', 'a', MakeOle(['EncryptedPackage'], '')));
+  CheckEquals('bin', With_('*', '', 'a', MakeOle(['Other'], '')));
+  { The list leads back to itself. }
+  Hwp[512 + 5] := #1;
+  Hwp[512 + 6] := #0;
+  Hwp[512 + 7] := #0;
+  Hwp[512 + 8] := #0;
+  CheckEquals(rsBroken, With_('hwp', '', 'a', Hwp));
+end;
+
+procedure TUploadChecksTest.TestMacrosOnRequest;
+var
+  Data: RawByteString;
+begin
+  Data := MakeXlsx('xl/vbaProject.bin', 'x');
+  CheckEquals(rsActive, With_('default', '', 'a', Data));
+  CheckEquals('xlsm', With_('default,xlsm', '', 'a', Data));
+  CheckEquals(rsActive, With_('*', 'macros', 'a', Data));
+end;
+
+procedure TUploadChecksTest.TestLargeArchive;
+begin
+  Good('a', MakeWideZip, 'zip');
+  { The two ends say different things. }
+  Bad('a', MakeWideZip(1), rsBroken);
+end;
+
+procedure TUploadChecksTest.TestReadsOnlyWhatItNeeds;
+var
+  Film: TFilm;
+begin
+  Film := TFilm.Create;
+  try
+    Check(Pos('"ok" : true', CheckFile('{"allow": "video"}', Film.Size, Film.Read)) > 0);
+    Check(Film.Given < 3 * 1024 * 1024, IntToStr(Film.Given));
+  finally
+    Film.Free;
+  end;
+end;
+
+{ The file after some accidents: other bytes, sizes that are far too large, and parts that are
+  missing, twice there, or at another place }
+function Damaged(const Data: RawByteString): RawByteString;
+const
+  Sizes: array[0..6] of LongWord = (0, 1, $7FFFFFFF, $80000000, $FFFFFFFF, $FFFFFFFE, $FFFF);
+var
+  I, At, Count: Integer;
+  Value: RawByteString;
+begin
+  Result := Data;
+  UniqueString(Result);
+  for I := 0 to Random(4) do
+  begin
+    if Result = '' then Exit;
+    At := 1 + Random(Length(Result));
+    { Most of what a file says about itself is at its two ends. }
+    if Random(3) = 0 then
+      At := 1 + Random(Min(64, Length(Result)))
+    else if Random(3) = 0 then
+      At := Length(Result) - Random(Min(64, Length(Result)));
+    Count := 1 + Random(40);
+    case Random(8) of
+      0..2: Result[At] := AnsiChar(Random(256));
+      3: Result[At] := AnsiChar(Ord(Result[At]) xor (1 shl Random(8)));
+      4, 5:
+        begin
+          Value := Little(Sizes[Random(Length(Sizes))], 4);
+          for Count := 1 to 4 do
+            if At + Count - 1 <= Length(Result) then
+              Result[At + Count - 1] := Value[Count];
+        end;
+      6: Delete(Result, At, Count);
+      7: Insert(Copy(Result, At, Count), Result, 1 + Random(Length(Result)));
+    end;
+  end;
+  if (Copy(Data, 2, 3) = 'PNG') and (Random(4) > 0) then
+    MendPng(Result);
+end;
+
+{ UploadChecks looks at ranges and at numbers that do not fit, so a wrong index is an exception
+  here. MISIHI_FUZZ is the number of damaged files of each kind. Others come each time then. }
 procedure TUploadChecksTest.TestEveryCutIsNoCrash;
 var
+  Files: TArray<RawByteString>;
   Data, Other: RawByteString;
-  I, J: Integer;
+  I, Rounds, Kind, Seed: Integer;
 begin
-  RandSeed := 1;
-  for Data in TArray<RawByteString>.Create(MakePicture('png'), MakePicture('jpg'), MakePicture('bmp'), Gif,
+  Rounds := StrToIntDef(GetEnvironmentVariable('MISIHI_FUZZ'), 0);
+  Seed := 1;
+  if Rounds > 0 then
+    Seed := GetTickCount64 and $FFFFFF
+  else
+    Rounds := 2000;
+  RandSeed := Seed;
+  Files := TArray<RawByteString>.Create(MakePicture('png'), MakePicture('jpg'), MakePicture('bmp'), Gif,
     'RIFF'#22#0#0#0'WEBPVP8L'#10#0#0#0'/'#9#$40#1#0'12345', MakeObjects('4 0 <</Type /Page>>'),
-    MakeXlsx('xl/_rels/a.rels', Format(Rels, ['hyperlink', 'External']))) do
+    MakePdf('3 0 obj <</A /B#43 /C>> endobj'),
+    MakeXlsx('xl/_rels/a.rels', Format(Rels, ['hyperlink', 'External'])), MakeWideZip,
+    MakeOle(['FileHeader', 'BodyText'], HwpHead(1)), Big(16) + 'ftypisom'#0#0#0#0 + Big(8) + 'moov',
+    '<svg a="&#x41;"><g fill="url(#a)"/><use href="#a"/></svg>', '이름,값'#13#10#$C0#$CC);
+  for Kind := 0 to High(Files) do
   begin
+    Data := Files[Kind];
     for I := 0 to Length(Data) do
-      Check(CheckUpload('a', Copy(Data, 1, I)) <> '');
-    for I := 1 to 3000 do
+      Check(With_('*', '', 'a.csv', Copy(Data, 1, I)) <> '');
+    for I := 1 to Rounds do
     begin
-      Other := Data;
-      UniqueString(Other);
-      for J := 0 to Random(4) do
-        Other[1 + Random(Length(Other))] := AnsiChar(Random(256));
-      Check(CheckUpload('a', Other) <> '');
+      Other := Damaged(Data);
+      try
+        Check(With_('*', '', 'a.csv', Other) <> '');
+      except
+        on E: Exception do
+          Fail(Format('File %d, round %d, seed %d: %s: %s', [Kind, I, Seed, E.ClassName, E.Message]));
+      end;
     end;
   end;
 end;

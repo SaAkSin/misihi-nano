@@ -1,8 +1,8 @@
 {
   "name": "upload",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "files": { "x86_64": "Upload", "aarch64": "Upload.img" },
-  "functions": ["inspect"],
+  "functions": ["check", "inspect"],
   "memory": 384,
   "timeout": 60000,
   "warm": 2,

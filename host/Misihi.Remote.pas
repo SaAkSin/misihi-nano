@@ -4,9 +4,11 @@
   What goes through the channel of Misihi.Tls, with all numbers in little endian:
 
     a call:     size: 4 bytes, of what follows
-                version: 1 byte, 1, or 2 if the caller wants to know how much is done
+                version: 1 byte, 1, or 2 if the caller wants to know how much is done, or 3 if it
+                         also has a source
                 time: 4 bytes, the milliseconds that the caller still waits
                 the name of the module, and that of the function: a byte with the size, the text
+                the size of the source: 8 bytes, only for version 3
                 the data
     an answer:  size: 4 bytes, of what follows
                 kind: 1 byte, one of the constants below
@@ -14,7 +16,11 @@
     before it:  size: 4 bytes, 2
                 kind: 1 byte, akProgress
                 how much is done: 1 byte, in percent
-                Any number of them, and only for version 2
+                Any number of them, and only from version 2 on
+    or:         size: 4 bytes, 13
+                kind: 1 byte, akPart
+                a place in the source: 8 bytes, and a count: 4 bytes, up to 1 MB
+                The caller sends the count as 4 bytes, and this part of the source.
 
   An answer looks the same in all versions, so that a server can refuse a version that it does
   not know.
@@ -31,6 +37,7 @@ uses
 const
   CallVersion = 1;
   ProgressVersion = 2;
+  SourceVersion = 3;
   akAnswer = 0;
   akFailed = 1;
   akGone = 2;
@@ -40,6 +47,8 @@ const
   akProgress = 6;
   { The server ends and has not started the function. It may also come without a call. }
   akEnding = 7;
+  akPart = 8;
+  MaxPart = 1024 * 1024;
   { As for a module on this computer }
   MaxMessage = 64 * 1024 * 1024;
   { The usual port of MisihiServe }
@@ -84,7 +93,7 @@ type
     { Raises what TModulePool.Call raises on the other computer, or EModuleAway or EModuleLost.
       Never calls a function twice. Any number of threads may call }
     function Call(const Func: string; const Data: RawByteString = '';
-      Progress: TModuleProgress = nil): RawByteString;
+      Progress: TModuleProgress = nil; Source: TModuleSource = nil; SourceSize: Int64 = 0): RawByteString;
     { For the next calls. Those that run end with the old settings. }
     procedure Change(const Settings: TRemoteSettings);
     property Settings: TRemoteSettings read FSettings;
@@ -238,14 +247,16 @@ begin
 end;
 
 function TRemoteModule.Call(const Func: string; const Data: RawByteString;
-  Progress: TModuleProgress): RawByteString;
+  Progress: TModuleProgress; Source: TModuleSource; SourceSize: Int64): RawByteString;
 var
   Channel: TTlsChannel;
   Settings: TRemoteSettings;
   Round, Left, Last: Integer;
   Limit, Time: QWord;
   Head: RawByteString;
-  Size: LongWord;
+  Size, Count: LongWord;
+  Offset: Int64;
+  Part: RawByteString;
   Version, Kind: Byte;
   Reused, Fresh: Boolean;
   Away: QWord;
@@ -271,6 +282,8 @@ begin
   Version := CallVersion;
   if Assigned(Progress) then
     Version := ProgressVersion;
+  if Assigned(Source) then
+    Version := SourceVersion;
   Last := -1;
   repeat
     Channel := Take(Settings, Round, Fresh, Limit, Reused);
@@ -281,6 +294,8 @@ begin
       Left := Limit - Time;
       Head := AnsiChar(Version) + Bytes4(Left) + AnsiChar(Length(Settings.Module)) + Settings.Module +
         AnsiChar(Length(Func)) + Func;
+      if Version = SourceVersion then
+        Head := Head + Bytes4(SourceSize and $FFFFFFFF) + Bytes4(SourceSize shr 32);
       Head := Bytes4(Length(Head) + Length(Data)) + Head;
       try
         { The last byte goes alone. Without it the other side starts nothing, so until then
@@ -308,11 +323,28 @@ begin
           if (Size < 1) or (Size > MaxMessage) then
             raise ETlsClosed.Create('The answer is none.');
           Channel.Receive(@Kind, 1, Limit + Grace);
+          if (Kind = akPart) and (Size = 13) and Assigned(Source) then
+          begin
+            Channel.Receive(@Offset, 8, Limit + Grace);
+            Channel.Receive(@Count, 4, Limit + Grace);
+            Offset := LEtoN(Offset);
+            Count := LEtoN(Count);
+            if (Count < 1) or (Count > MaxPart) or (Offset < 0) or (Offset > SourceSize - Count) then
+              raise ETlsClosed.Create('The answer is none.');
+            Part := Source(Offset, Count);
+            if Length(Part) <> Count then
+              raise EModule.Create('The source has not given what the module wants to read.');
+            { The other side has the timeout for the whole. Here it is one without any sign. }
+            Limit := GetTickCount64 + QWord(Settings.Timeout);
+            Part := Bytes4(Count) + Part;
+            Channel.Send(@Part[1], Length(Part), Limit);
+            Continue;
+          end;
           if Kind <> akProgress then Break;
-          if (Size <> 2) or not Assigned(Progress) then
+          if (Size <> 2) or (Version = CallVersion) then
             raise ETlsClosed.Create('The answer is none.');
           Channel.Receive(@Kind, 1, Limit + Grace);
-          if (Kind > 100) or (Kind <= Last) then Continue;
+          if not Assigned(Progress) or (Kind > 100) or (Kind <= Last) then Continue;
           Last := Kind;
           Progress(Last);
         until False;

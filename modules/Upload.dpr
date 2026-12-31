@@ -3,6 +3,8 @@
 program Upload;
 
 {$mode objfpc}{$H+}
+{ What comes from outside must not reach other memory. }
+{$R+}{$Q+}
 
 uses
   Misihi.Module, SysUtils, UploadChecks;
@@ -20,7 +22,33 @@ begin
   Result := CheckUpload(Copy(Data, 3, Size), Copy(Data, 3 + Size, MaxInt), @Report);
 end;
 
+type
+  TSource = class
+    procedure Read(Offset: Int64; out Buffer; Count: Integer);
+  end;
+
+procedure TSource.Read(Offset: Int64; out Buffer; Count: Integer);
 begin
+  ReadSource(Offset, Buffer, Count);
+end;
+
+{ The file is the source of the call, so it can have any size. Data: the settings, see CheckFile }
+function Check(const Data: RawByteString): RawByteString;
+var
+  Source: TSource;
+begin
+  if SourceSize < 0 then
+    raise EConvertError.Create('There is no file.');
+  Source := TSource.Create;
+  try
+    Result := CheckFile(Data, SourceSize, @Source.Read, @Report);
+  finally
+    Source.Free;
+  end;
+end;
+
+begin
+  Provide('check', @Check);
   Provide('inspect', @Inspect);
   Serve;
 end.
