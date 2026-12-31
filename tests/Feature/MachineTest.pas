@@ -98,11 +98,17 @@ begin
   end;
 end;
 
+{ MISIHI_ACCELERATOR is for the modules of the processor of this computer. }
 procedure TMachineTest.Start(Cpu: TModuleCpu; Memory: Integer);
+var
+  Accelerator: string;
 begin
+  Accelerator := '';
+  if Cpu = HostCpu then
+    Accelerator := GetEnvironmentVariable('MISIHI_ACCELERATOR');
   FreeAndNil(FMachine);
   FCpu := Cpu;
-  FMachine := TMachine.Create(ModuleFile(Cpu), Memory);
+  FMachine := TMachine.Create(ModuleFile(Cpu), Memory, Accelerator);
 end;
 
 procedure TMachineTest.TearDown;

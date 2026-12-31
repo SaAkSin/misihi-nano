@@ -12,8 +12,79 @@ procedure Usage;
 begin
   WriteLn('MisihiNano call <module> <function> [<file with the data> [<file for the answer>]]');
   WriteLn('MisihiNano thumbnail <module> <picture> <new JPEG file> [<longest side>]');
+  WriteLn('MisihiNano bench <module> [<picture>]');
   WriteLn('MisihiNano image <ELF file for ARM64> <module>');
+  WriteLn('MISIHI_ACCELERATOR=hvf uses the hypervisor of a Mac for modules of its processor.');
   Halt(2);
+end;
+
+function StartMachine(const Module: string; Memory: Integer): TMachine;
+var
+  Accelerator: string;
+begin
+  Accelerator := '';
+  if CpuOf(LoadBytes(Module)) = HostCpu then
+    Accelerator := GetEnvironmentVariable('MISIHI_ACCELERATOR');
+  Result := TMachine.Create(Module, Memory, Accelerator);
+end;
+
+{ How long it takes until the first answer, for a call, and for a thumbnail }
+procedure Bench(const Module, Picture: string);
+const
+  Starts = 20;
+  Calls = 2000;
+var
+  Machine: TMachine;
+  Times: array[1..Starts] of Double;
+  Data: RawByteString;
+  Before: Int64;
+  Value: Double;
+  I, J: Integer;
+
+  function Now_: Int64;
+  begin
+    Result := GetTickCount64;
+  end;
+
+begin
+  for I := 1 to Starts do
+  begin
+    Before := Now_;
+    Machine := StartMachine(Module, 128);
+    try
+      Machine.Call('echo');
+      Value := Now_ - Before;
+    finally
+      Machine.Free;
+    end;
+    { Sorted }
+    J := I;
+    while (J > 1) and (Times[J - 1] > Value) do
+    begin
+      Times[J] := Times[J - 1];
+      Dec(J);
+    end;
+    Times[J] := Value;
+  end;
+  WriteLn(Format('first answer: median %.0f ms, %.0f to %.0f', [Times[Starts div 2],
+    Times[1], Times[Starts]]));
+  Machine := StartMachine(Module, 256);
+  try
+    Machine.Call('echo');
+    Before := Now_;
+    for I := 1 to Calls do
+      Machine.Call('echo', 'hello');
+    WriteLn(Format('a call: %.3f ms', [(Now_ - Before) / Calls]));
+    if Picture <> '' then
+    begin
+      Data := #$40#$01 + LoadBytes(Picture);
+      Before := Now_;
+      Machine.Call('thumbnail', Data, 60000);
+      WriteLn(Format('thumbnail: %d ms', [Now_ - Before]));
+    end;
+  finally
+    Machine.Free;
+  end;
 end;
 
 { Large pictures need memory: 8 bytes for each of their points. }
@@ -21,7 +92,7 @@ function CallModule(const Module, Name: string; const Data: RawByteString): RawB
 var
   Machine: TMachine;
 begin
-  Machine := TMachine.Create(Module, 256);
+  Machine := StartMachine(Module, 256);
   try
     Result := Machine.Call(Name, Data, 60000);
   finally
@@ -36,6 +107,8 @@ begin
   try
     if (ParamStr(1) = 'image') and (ParamCount = 3) then
       SaveBytes(ParamStr(3), Arm64Image(LoadBytes(ParamStr(2))))
+    else if (ParamStr(1) = 'bench') and (ParamCount in [2, 3]) then
+      Bench(ParamStr(2), ParamStr(3))
     else if (ParamStr(1) = 'thumbnail') and (ParamCount in [4, 5]) then
     begin
       Side := StrToIntDef(ParamStr(5), 320);

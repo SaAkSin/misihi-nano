@@ -52,8 +52,9 @@ type
 
   TMachine = class(TRunningModule)
   public
-    { Memory in MB. An empty Accelerator means emulation, which works everywhere.
-      Only that has been tried: 'kvm' still needs a clock in the kernel. }
+    { Memory in MB. An empty Accelerator means emulation, which works everywhere. 'hvf' is
+      for a Mac, and only for modules of its own processor. 'kvm' still needs a clock in
+      the kernel. }
     constructor Create(const FileName: string; Memory: Integer = 128;
       const Accelerator: string = '');
   end;
@@ -67,6 +68,10 @@ type
     constructor Create(const FileName: string);
   end;
   {$endif}
+
+const
+  { The processor that modules can use directly here }
+  HostCpu = {$ifdef CPUAARCH64}mcArm64{$else}mcX64{$endif};
 
 implementation
 
