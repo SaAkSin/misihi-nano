@@ -87,7 +87,8 @@ var
   Dev: QWord;                { the registers of the console }
   DevIrq: LongWord;
   Rx, Tx, CtlRx, CtlTx: PQueue;
-  CtlSeen: Word;
+  CtlSeen, CtlRxSeen: Word;
+  HostGone: Boolean;         { the program that uses the module has closed the port }
   CtlMessage: PByte;
   RxBuf: PByte;
   RxSeen, TxSeen: Word;
@@ -428,7 +429,6 @@ begin
   SetupQueue(5, Tx);
   Tx^.AvailFlags := 1;
   CtlTx^.AvailFlags := 1;
-  CtlRx^.AvailFlags := 1;
   SetupInterrupt;
   Put32(Dev + RegStatus, 15);
   for I := 0 to QueueSize - 1 do
@@ -452,6 +452,27 @@ begin
   Control(1, 6, 1);               { the port is open }
 end;
 
+{ The host says that it has opened or closed the port. }
+procedure ReadControl;
+var
+  Id: LongWord;
+  Message: PByte;
+begin
+  while Get16(@CtlRx^.UsedIdx) <> CtlRxSeen do
+  begin
+    ReadWriteBarrier;
+    Id := CtlRx^.UsedRing[CtlRxSeen and (QueueSize - 1)].Id;
+    if Id >= QueueSize then Die('bad answer of the console', Id);
+    Message := CtlMessage + 64 + Id * 64;
+    if (PD(Message)^ = 1) and (PWord(Message + 4)^ = 6) then
+      HostGone := PWord(Message + 6)^ = 0;
+    Inc(CtlRxSeen);
+    Offer(CtlRx, Id);
+    Put32(Dev + RegNotify, 2);
+  end;
+end;
+
+{ 0 when the host has closed the port: the module ends then. }
 function Receive(Dest: PByte; Count: Int64): Int64;
 var
   N: Int64;
@@ -469,10 +490,16 @@ begin
       RxAt := 0;
       Continue;
     end;
+    if HostGone then Exit(0);
 {$ifndef CPUX86_64}
     Put32(Dev + RegIrqAck, Get32(Dev + RegIrq));
     if Get16(@Rx^.UsedIdx) <> RxSeen then Continue;
 {$endif}
+    if Get16(@CtlRx^.UsedIdx) <> CtlRxSeen then
+    begin
+      ReadControl;
+      Continue;
+    end;
     Idle;
   end;
   N := RxHave;

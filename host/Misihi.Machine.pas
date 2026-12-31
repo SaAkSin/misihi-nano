@@ -27,12 +27,17 @@ type
     FListener: Integer;
     FProcess: TProcess;
     FSocket: Integer;
+    FCalls: Integer;
     function LogFile: string;
     procedure Await(Handle: Integer; Events: SmallInt; Limit: QWord);
     procedure Receive(P: PByte; Count: SizeInt; Limit: QWord);
     procedure Send(P: PByte; Count: SizeInt; Limit: QWord);
     procedure Gone;
   protected
+    { Runs in the new process, before its program }
+    procedure Forked(Sender: TObject); virtual;
+    { What the module sees when this program ends in any way }
+    procedure CloseChannel;
     property Directory: string read FDirectory;
     property Process: TProcess read FProcess;
   public
@@ -46,6 +51,8 @@ type
     procedure Stop;
     function Running: Boolean;
     function ProcessId: Integer;
+    { How many calls there were }
+    property Calls: Integer read FCalls;
     { What the module and the kernel have written }
     function Log: string;
   end;
@@ -56,14 +63,15 @@ type
       for a Mac, and only for modules of its own processor. 'kvm' still needs a clock in
       the kernel. }
     constructor Create(const FileName: string; Memory: Integer = 128;
-      const Accelerator: string = '');
+      const Accelerator: string = ''; StartTimeout: Integer = 10000);
   end;
 
   {$if defined(LINUX) and defined(CPUX86_64)}
   TModuleProcess = class(TRunningModule)
   private
     FModuleEnd: Integer;
-    procedure Forked(Sender: TObject);
+  protected
+    procedure Forked(Sender: TObject); override;
   public
     constructor Create(const FileName: string);
   end;
@@ -80,7 +88,6 @@ uses
 
 const
   MaxAnswer = 64 * 1024 * 1024;
-  StartTimeout = 10000;
   FD_CLOEXEC = 1;
   {$ifdef DARWIN}
   MSG_DONTWAIT = $80;
@@ -142,6 +149,17 @@ begin
     raise EModule.CreateFmt('The directory %s cannot be made: %s',
       [FDirectory, SysErrorMessage(fpGetErrno)]);
   FProcess := TProcess.Create(nil);
+  FProcess.OnForkEvent := Forked;
+end;
+
+{ The files of this program, such as the port of a server, are not for the machine: they
+  would stay open for as long as it runs. }
+procedure TRunningModule.Forked(Sender: TObject);
+var
+  I: Integer;
+begin
+  for I := 3 to 1023 do
+    FpFcntl(I, F_SETFD, FD_CLOEXEC);
 end;
 
 destructor TRunningModule.Destroy;
@@ -179,9 +197,14 @@ begin
   Result := FProcess.ProcessID;
 end;
 
-procedure TRunningModule.Stop;
+procedure TRunningModule.CloseChannel;
 begin
   CloseHandle(FSocket);
+end;
+
+procedure TRunningModule.Stop;
+begin
+  CloseChannel;
   CloseHandle(FListener);
   if not Running then Exit;
   FpKill(FProcess.ProcessID, SIGKILL);
@@ -272,6 +295,7 @@ begin
     raise EModule.Create('The data for the module is too large.');
   if FSocket < 0 then
     raise EModuleGone.Create('The module has ended.');
+  Inc(FCalls);
   Limit := GetTickCount64 + QWord(Timeout);
   Size := NtoLE(LongWord(1 + Length(Name) + Length(Data)));
   SetLength(Head, 4);
@@ -297,7 +321,8 @@ end;
 
 { TMachine }
 
-constructor TMachine.Create(const FileName: string; Memory: Integer; const Accelerator: string);
+constructor TMachine.Create(const FileName: string; Memory: Integer; const Accelerator: string;
+  StartTimeout: Integer);
 var
   Address: sockaddr_un;
   Cpu: TModuleCpu;
@@ -347,7 +372,7 @@ begin
     '-device', 'virtio-serial-device,max_ports=2',
     '-device', 'virtserialport,chardev=module,nr=1']);
   Process.Execute;
-  Await(FListener, POLLIN, GetTickCount64 + StartTimeout);
+  Await(FListener, POLLIN, GetTickCount64 + QWord(StartTimeout));
   FSocket := fpAccept(FListener, nil, nil);
   if FSocket < 0 then
     raise EModule.Create('QEMU did not connect: ' + SysErrorMessage(SocketError));
@@ -374,7 +399,6 @@ begin
     Private_(FSocket);
     Private_(FModuleEnd);
     Process.Executable := ExpandFileName(FileName);
-    Process.OnForkEvent := Forked;
     Process.Execute;
   finally
     CloseHandle(FModuleEnd);
@@ -384,6 +408,7 @@ end;
 { In the new process: the channel of a module is file 3. }
 procedure TModuleProcess.Forked(Sender: TObject);
 begin
+  inherited Forked(Sender);
   if FModuleEnd = 3 then
     FpFcntl(3, F_SETFD, 0)
   else

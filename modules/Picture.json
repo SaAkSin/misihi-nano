@@ -1,0 +1,12 @@
+{
+  "name": "picture",
+  "version": "0.1.0",
+  "files": { "x86_64": "Picture", "aarch64": "Picture.img" },
+  "functions": ["thumbnail", "about", "echo"],
+  "check": "about",
+  "memory": 256,
+  "timeout": 30000,
+  "warm": 1,
+  "max": 4,
+  "calls": 1000
+}
