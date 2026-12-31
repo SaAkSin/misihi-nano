@@ -9,7 +9,8 @@
   The diagram can also change the modules while the program runs. Then misihi, which is a link
   on the server, leads to another folder. A thread sees it within a second and swaps the
   modules whose files or settings are different. Running calls end on the old ones. If one
-  of the new modules does not work, all of the old ones stay. The file state/<process> in
+  of the new modules does not work, or has another declaration (see Misihi.Stubs), all of the
+  old ones stay. The file state/<process> in
   the new folder says how it went: ok, or failed: and the reason.
 
   A module can also be on another computer. Then modules.json has its address instead of how it
@@ -44,6 +45,7 @@ type
     FItems: TStringList;
     FWatcher: TThread;
     procedure Swap(const Folder: string);
+    procedure CheckDeclarations(const Folder: string; Items: TStrings);
     procedure WriteState(const Folder, Text: string);
     function Get(const Name: string): TObject;
   public
@@ -436,6 +438,27 @@ begin
     Result := TModulePool(Item).Call(Func, Data, 0, Progress);
 end;
 
+{ Before any of the modules changes. It also looks at those that nobody has called yet: the
+  program has been built for their declarations. }
+procedure TDeployedModules.CheckDeclarations(const Folder: string; Items: TStrings);
+var
+  I: Integer;
+  Name, Before: string;
+begin
+  for I := 0 to Items.Count - 1 do
+  begin
+    Name := Items.Names[I];
+    if (FItems.IndexOfName(Name) < 0) or not FileExists(Folder + Name + '/module.json') then Continue;
+    try
+      Before := InterfacesOf(LoadBytes(LoadModule(FFolder + Name).FileName));
+    except
+      { The folder of the old ones may be gone. Then the pool looks, if there is one. }
+      Continue;
+    end;
+    CheckInterfaces(Name, Before, InterfacesOf(LoadBytes(LoadModule(Folder + Name).FileName)));
+  end;
+end;
+
 { The callers have FSwapping. After an exception everything is as before. }
 procedure TDeployedModules.Swap(const Folder: string);
 var
@@ -460,6 +483,7 @@ begin
         if Items.IndexOfName(FItems.Names[I]) < 0 then
           raise EModule.CreateFmt('The module %s cannot be taken from a program that runs.',
             [FItems.Names[I]]);
+      CheckDeclarations(Folder, Items);
       for I := 0 to Items.Count - 1 do
       begin
         Name := Items.Names[I];

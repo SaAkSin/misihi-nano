@@ -4,5 +4,5 @@
   "platforms": ["linux64"],
   "compiler": "3.2.4",
   "external": ["모듈을 VM으로 실행하는 QEMU (qemu-system-x86_64, qemu-system-aarch64)"],
-  "units": ["host"]
+  "units": ["host", "shared"]
 }

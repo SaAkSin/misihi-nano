@@ -12,7 +12,9 @@ uses
   Misihi.Pool in 'host/Misihi.Pool.pas',
   Misihi.Tls in 'host/Misihi.Tls.pas',
   Misihi.Remote in 'host/Misihi.Remote.pas',
-  Misihi.Modules in 'host/Misihi.Modules.pas';
+  Misihi.Modules in 'host/Misihi.Modules.pas',
+  Misihi.Data in 'shared/Misihi.Data.pas',
+  Misihi.Stubs in 'tools/Misihi.Stubs.pas';
 
 procedure Usage;
 begin
@@ -21,6 +23,7 @@ begin
   WriteLn('MisihiNano bench <module> [<picture>]');
   WriteLn('MisihiNano check <folder of a module> [<settings as JSON>]');
   WriteLn('MisihiNano ask <folder with modules.json> <module> <function> [<file with the data> [<file for the answer>]]');
+  WriteLn('MisihiNano stub <declaration, such as PictureApi.pas>');
   WriteLn('MisihiNano image <ELF file for ARM64> <module>');
   WriteLn('MISIHI_ACCELERATOR=hvf uses the hypervisor of a Mac for modules of its processor.');
   Halt(2);
@@ -145,6 +148,8 @@ begin
   try
     if (ParamStr(1) = 'image') and (ParamCount = 3) then
       SaveBytes(ParamStr(3), Arm64Image(LoadBytes(ParamStr(2))))
+    else if (ParamStr(1) = 'stub') and (ParamCount = 2) then
+      UpdateStubs(ParamStr(2))
     else if (ParamStr(1) = 'bench') and (ParamCount in [2, 3]) then
       Bench(ParamStr(2), ParamStr(3))
     else if (ParamStr(1) = 'check') and (ParamCount in [2, 3]) then

@@ -20,6 +20,9 @@ procedure SaveBytes(const FileName: string; const Bytes: RawByteString);
 function CpuOf(const Bytes: RawByteString): TModuleCpu;
 { 1 for the first modules. 2 can use KVM, and runs in every QEMU. }
 function KernelOf(const Bytes: RawByteString): Integer;
+{ The declarations of the functions, sorted, such as IPicture:0123456789abcdef; for each. ''
+  for a module without any. See Misihi.Stubs }
+function InterfacesOf(const Bytes: RawByteString): string;
 { The header of the Image takes the place of the ELF header. The program headers stay,
   because the kernel reads the access rights of its own pages there. }
 function Arm64Image(const Elf: RawByteString): RawByteString;
@@ -44,6 +47,42 @@ begin
       Stream.ReadBuffer(Result[1], Length(Result));
   finally
     Stream.Free;
+  end;
+end;
+
+function InterfacesOf(const Bytes: RawByteString): string;
+const
+  Mark: RawByteString = 'misihi.interface=';
+var
+  List: TStringList;
+  I, From, Digits: Integer;
+begin
+  List := TStringList.Create;
+  try
+    { The compiler may have the same text twice. }
+    List.Sorted := True;
+    List.Duplicates := dupIgnore;
+    List.UseLocale := False;
+    List.LineBreak := '';
+    I := Pos(Mark, Bytes);
+    while I > 0 do
+    begin
+      Inc(I, Length(Mark));
+      From := I;
+      while (I <= Length(Bytes)) and (Bytes[I] in ['A'..'Z', 'a'..'z', '0'..'9', '_']) do Inc(I);
+      if (I > From) and (Copy(Bytes, I, 1) = ':') then
+      begin
+        Inc(I);
+        Digits := I;
+        while (I <= Length(Bytes)) and (Bytes[I] in ['0'..'9', 'a'..'f']) do Inc(I);
+        if (I - Digits = 16) and (Copy(Bytes, I, 1) = ';') then
+          List.Add(Copy(Bytes, From, I - From + 1));
+      end;
+      I := Pos(Mark, Bytes, I);
+    end;
+    Result := List.Text;
+  finally
+    List.Free;
   end;
 end;
 

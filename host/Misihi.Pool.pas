@@ -11,6 +11,8 @@ uses
 type
   { No machine was free in time. The function was not started, so the caller may try again. }
   EModuleBusy = class(EModule);
+  { The new module has another declaration than the one that runs. }
+  EModuleOther = class(EModule);
 
   TPoolStatus = record
     Version: string;
@@ -30,6 +32,8 @@ type
     Settings: TModuleSettings;
     { A copy: the folder may change while machines still start from it. }
     Directory, FileName: string;
+    { See InterfacesOf }
+    Interfaces: string;
     { The one that was used last is at the end, and is the next. }
     Idle: TList;
     { Of all machines, also those that work, start or end }
@@ -68,12 +72,17 @@ type
     { Starts the machines of the new version, and only then sends new calls to them. Calls
       that are running end on the old version. If the new version does not start, there is
       an exception, and the old one goes on. What a machine has in its memory does not move
-      to the new one. The same folder with other Changes is fine. }
+      to the new one. The same folder with other Changes is fine. A module with functions of
+      another declaration is refused with EModuleOther: the callers would misread its answers. }
     procedure HotSwap(const Folder: string; const Changes: string = '');
     function Status: TPoolStatus;
     { Milliseconds that machines beyond the setting warm stay without work }
     property Linger: Integer read FLinger write FLinger;
   end;
+
+{ Raises EModuleOther if the declarations of two modules differ. Before and After are what
+  InterfacesOf says. }
+procedure CheckInterfaces(const Name, Before, After: string);
 
 implementation
 
@@ -110,6 +119,28 @@ begin
     Result := Limit - Time;
 end;
 
+procedure CheckInterfaces(const Name, Before, After: string);
+
+  { Without the hashes, for people }
+  function Names(const Text: string): string;
+  var
+    Part: string;
+  begin
+    Result := '';
+    for Part in Text.Split([';']) do
+      if Part <> '' then
+        Result := Result + ', ' + Copy(Part, 1, Pos(':', Part) - 1);
+    Result := Copy(Result, 3, MaxInt);
+    if Result = '' then
+      Result := 'no declaration';
+  end;
+
+begin
+  if Before = After then Exit;
+  raise EModuleOther.CreateFmt('The new module %s has another declaration (%s) than the one that runs (%s). ' +
+    'Build the applications that call it again, and deploy them with it.', [Name, Names(After), Names(Before)]);
+end;
+
 { TKeeper }
 
 procedure TKeeper.Execute;
@@ -138,6 +169,7 @@ end;
 constructor TPoolVersion.Create(const ASettings: TModuleSettings);
 var
   Name: string;
+  Data: RawByteString;
 begin
   inherited Create;
   Settings := ASettings;
@@ -150,7 +182,9 @@ begin
       [Name, SysErrorMessage(fpGetErrno)]);
   Directory := Name;
   FileName := Directory + '/module';
-  SaveBytes(FileName, LoadBytes(Settings.FileName));
+  Data := LoadBytes(Settings.FileName);
+  Interfaces := InterfacesOf(Data);
+  SaveBytes(FileName, Data);
 end;
 
 destructor TPoolVersion.Destroy;
@@ -439,6 +473,9 @@ begin
   try
     Version := TPoolVersion.Create(LoadModule(Folder, Changes));
     try
+      { Nobody else changes FCurrent. }
+      if FCurrent <> nil then
+        CheckInterfaces(Version.Settings.Name, FCurrent.Interfaces, Version.Interfaces);
       { One even if warm is 0, to see that the version works }
       repeat
         AddIdle(Version, Start(Version, GetTickCount64 + StartTime));
