@@ -1,0 +1,390 @@
+{ Runs a module, and calls its functions.
+
+  TMachine starts it as a virtual machine in QEMU. TModuleProcess starts the same file
+  of an x86-64 module as a process of Linux, to look for errors in the module with the
+  usual tools. src/Misihi.Module.pas describes the messages.
+
+  A module serves one call at a time. An object belongs to one thread at a time. }
+unit Misihi.Machine;
+
+interface
+
+uses
+  SysUtils, Classes, Process, BaseUnix, Sockets, Misihi.Image;
+
+type
+  EModule = class(Exception);
+  { The function of the module has raised an exception. The module goes on. }
+  EModuleFailed = class(EModule);
+  { The module has ended: a memory error, or no memory for the kernel }
+  EModuleGone = class(EModule);
+  { The module took too long, and was ended. }
+  EModuleTimeout = class(EModule);
+
+  TRunningModule = class
+  private
+    FDirectory: string;
+    FListener: Integer;
+    FProcess: TProcess;
+    FSocket: Integer;
+    function LogFile: string;
+    procedure Await(Handle: Integer; Events: SmallInt; Limit: QWord);
+    procedure Receive(P: PByte; Count: SizeInt; Limit: QWord);
+    procedure Send(P: PByte; Count: SizeInt; Limit: QWord);
+    procedure Gone;
+  protected
+    property Directory: string read FDirectory;
+    property Process: TProcess read FProcess;
+  public
+    constructor Create;
+    destructor Destroy; override;
+    { Raises EModuleFailed, EModuleGone or EModuleTimeout. After the last two only Free
+      is of use. }
+    function Call(const Name: string; const Data: RawByteString = '';
+      Timeout: Integer = 10000): RawByteString;
+    { Ends the module at once }
+    procedure Stop;
+    function Running: Boolean;
+    function ProcessId: Integer;
+    { What the module and the kernel have written }
+    function Log: string;
+  end;
+
+  TMachine = class(TRunningModule)
+  public
+    { Memory in MB. An empty Accelerator means emulation, which works everywhere.
+      Only that has been tried: 'kvm' still needs a clock in the kernel. }
+    constructor Create(const FileName: string; Memory: Integer = 128;
+      const Accelerator: string = '');
+  end;
+
+  {$if defined(LINUX) and defined(CPUX86_64)}
+  TModuleProcess = class(TRunningModule)
+  private
+    FModuleEnd: Integer;
+    procedure Forked(Sender: TObject);
+  public
+    constructor Create(const FileName: string);
+  end;
+  {$endif}
+
+implementation
+
+uses
+  DateUtils;
+
+const
+  MaxAnswer = 64 * 1024 * 1024;
+  StartTimeout = 10000;
+  FD_CLOEXEC = 1;
+  {$ifdef DARWIN}
+  MSG_DONTWAIT = $80;
+  {$endif}
+  {$ifdef LINUX}
+  SendFlags = MSG_NOSIGNAL;
+  {$else}
+  SendFlags = 0;
+  {$endif}
+
+var
+  Machines: LongInt;
+
+procedure CloseHandle(var Handle: Integer);
+begin
+  if Handle >= 0 then
+    FpClose(Handle);
+  Handle := -1;
+end;
+
+procedure Private_(Handle: Integer);
+{$ifdef DARWIN}
+var
+  On_: Integer;
+{$endif}
+begin
+  { Programs that are started later do not get it. }
+  FpFcntl(Handle, F_SETFD, FD_CLOEXEC);
+  {$ifdef DARWIN}
+  On_ := 1;
+  fpSetSockOpt(Handle, SOL_SOCKET, SO_NOSIGPIPE, @On_, SizeOf(On_));
+  {$endif}
+end;
+
+{ An application of a Mac does not get the PATH of the shell. }
+function FindQemu(Cpu: TModuleCpu): string;
+var
+  Name, Dirs: string;
+begin
+  Name := 'qemu-system-' + CpuNames[Cpu];
+  Dirs := GetEnvironmentVariable('PATH') + ':/opt/homebrew/bin:/usr/local/bin:/usr/bin';
+  Result := FileSearch(Name, Dirs);
+  if Result = '' then
+    raise EModule.CreateFmt('%s was not found. Install QEMU.', [Name]);
+end;
+
+{ TRunningModule }
+
+constructor TRunningModule.Create;
+begin
+  inherited Create;
+  FListener := -1;
+  FSocket := -1;
+  { The name of a socket may only have about 100 characters. }
+  FDirectory := GetTempDir(False) + Format('misihi-%d-%d', [GetProcessID,
+    InterlockedIncrement(Machines)]);
+  { It must not be there: another user could have made it. }
+  if FpMkdir(FDirectory, &700) <> 0 then
+    raise EModule.CreateFmt('The directory %s cannot be made: %s',
+      [FDirectory, SysErrorMessage(fpGetErrno)]);
+  FProcess := TProcess.Create(nil);
+end;
+
+destructor TRunningModule.Destroy;
+begin
+  Stop;
+  FProcess.Free;
+  if FDirectory <> '' then
+  begin
+    DeleteFile(LogFile);
+    DeleteFile(FDirectory + '/channel');
+    RemoveDir(FDirectory);
+  end;
+  inherited Destroy;
+end;
+
+function TRunningModule.LogFile: string;
+begin
+  Result := FDirectory + '/log';
+end;
+
+function TRunningModule.Log: string;
+begin
+  Result := '';
+  if FileExists(LogFile) then
+    Result := LoadBytes(LogFile);
+end;
+
+function TRunningModule.Running: Boolean;
+begin
+  Result := (FProcess <> nil) and FProcess.Running;
+end;
+
+function TRunningModule.ProcessId: Integer;
+begin
+  Result := FProcess.ProcessID;
+end;
+
+procedure TRunningModule.Stop;
+begin
+  CloseHandle(FSocket);
+  CloseHandle(FListener);
+  if not Running then Exit;
+  FpKill(FProcess.ProcessID, SIGKILL);
+  FProcess.WaitOnExit;
+end;
+
+procedure TRunningModule.Gone;
+var
+  Text: string;
+begin
+  { It has closed the channel, and is about to end. }
+  Stop;
+  Text := Trim(Log);
+  if Text = '' then
+    Text := 'It has written nothing.';
+  raise EModuleGone.Create('The module has ended. ' + Text);
+end;
+
+procedure TRunningModule.Await(Handle: Integer; Events: SmallInt; Limit: QWord);
+var
+  Poll: tpollfd;
+  Time: QWord;
+  Count: Integer;
+begin
+  repeat
+    Time := GetTickCount64;
+    if Time >= Limit then
+    begin
+      Stop;
+      raise EModuleTimeout.Create('The module took too long, and was ended.');
+    end;
+    Poll.fd := Handle;
+    Poll.events := Events;
+    Poll.revents := 0;
+    { Short: a module that cannot start never connects. }
+    Time := Limit - Time;
+    if Time > 100 then
+      Time := 100;
+    Count := FpPoll(@Poll, 1, Time);
+    if (Count = 0) and not Running then
+      Gone;
+  until Count > 0;
+end;
+
+procedure TRunningModule.Receive(P: PByte; Count: SizeInt; Limit: QWord);
+var
+  N: SizeInt;
+begin
+  while Count > 0 do
+  begin
+    Await(FSocket, POLLIN, Limit);
+    N := fpRecv(FSocket, P, Count, MSG_DONTWAIT);
+    if (N < 0) and ((SocketError = ESysEAGAIN) or (SocketError = ESysEINTR)) then Continue;
+    if N <= 0 then
+      Gone;
+    Inc(P, N);
+    Dec(Count, N);
+  end;
+end;
+
+procedure TRunningModule.Send(P: PByte; Count: SizeInt; Limit: QWord);
+var
+  N: SizeInt;
+begin
+  while Count > 0 do
+  begin
+    Await(FSocket, POLLOUT, Limit);
+    N := fpSend(FSocket, P, Count, MSG_DONTWAIT or SendFlags);
+    if (N < 0) and ((SocketError = ESysEAGAIN) or (SocketError = ESysEINTR)) then Continue;
+    if N <= 0 then
+      Gone;
+    Inc(P, N);
+    Dec(Count, N);
+  end;
+end;
+
+function TRunningModule.Call(const Name: string; const Data: RawByteString;
+  Timeout: Integer): RawByteString;
+var
+  Limit: QWord;
+  Size: LongWord;
+  Status: Byte;
+  Head: RawByteString;
+begin
+  if (Name = '') or (Length(Name) > 255) then
+    raise EModule.Create('The name of a function has 1 to 255 bytes.');
+  if Length(Data) > MaxAnswer - 256 then
+    raise EModule.Create('The data for the module is too large.');
+  if FSocket < 0 then
+    raise EModuleGone.Create('The module has ended.');
+  Limit := GetTickCount64 + QWord(Timeout);
+  Size := NtoLE(LongWord(1 + Length(Name) + Length(Data)));
+  SetLength(Head, 4);
+  Move(Size, Head[1], 4);
+  Head := Head + AnsiChar(Length(Name)) + Name;
+  Send(@Head[1], Length(Head), Limit);
+  if Data <> '' then
+    Send(@Data[1], Length(Data), Limit);
+  Receive(@Size, 4, Limit);
+  Size := LEtoN(Size);
+  if (Size < 1) or (Size > MaxAnswer) then
+  begin
+    Stop;
+    raise EModuleGone.Create('The module has sent something that is no answer.');
+  end;
+  Receive(@Status, 1, Limit);
+  SetLength(Result, Size - 1);
+  if Result <> '' then
+    Receive(@Result[1], Length(Result), Limit);
+  if Status <> 0 then
+    raise EModuleFailed.Create(Result);
+end;
+
+{ TMachine }
+
+constructor TMachine.Create(const FileName: string; Memory: Integer; const Accelerator: string);
+var
+  Address: sockaddr_un;
+  Cpu: TModuleCpu;
+  Path: string;
+
+  procedure Add(const Values: array of string);
+  var
+    I: Integer;
+  begin
+    for I := 0 to High(Values) do
+      Process.Parameters.Add(Values[I]);
+  end;
+
+begin
+  inherited Create;
+  Cpu := CpuOf(LoadBytes(FileName));
+  Path := Directory + '/channel';
+  if Length(Path) >= SizeOf(Address.sun_path) then
+    raise EModule.CreateFmt('The path %s is too long for a socket.', [Path]);
+  FillChar(Address, SizeOf(Address), 0);
+  Address.sun_family := AF_UNIX;
+  Move(Path[1], Address.sun_path, Length(Path));
+  FListener := fpSocket(AF_UNIX, SOCK_STREAM, 0);
+  if FListener < 0 then
+    raise EModule.Create('There is no socket: ' + SysErrorMessage(SocketError));
+  Private_(FListener);
+  if (fpBind(FListener, @Address, SizeOf(Address)) <> 0) or (fpListen(FListener, 1) <> 0) then
+    raise EModule.Create('The socket cannot be used: ' + SysErrorMessage(SocketError));
+
+  Process.Executable := FindQemu(Cpu);
+  if Cpu = mcX64 then
+    Add(['-M', 'microvm,pic=off,pit=off,rtc=off,acpi=off'])
+  else
+    Add(['-M', 'virt']);
+  if Accelerator = '' then
+    Add(['-cpu', 'max'])
+  else
+    Add(['-accel', Accelerator, '-cpu', 'host']);
+  Add(['-m', IntToStr(Memory), '-kernel', ExpandFileName(FileName),
+    '-append', 'misihi.time=' + IntToStr(DateTimeToUnix(LocalTimeToUniversal(Now)) * 1000),
+    '-nodefaults', '-display', 'none', '-no-reboot',
+    '-global', 'virtio-mmio.force-legacy=false',
+    '-chardev', 'file,id=log,path=' + StringReplace(LogFile, ',', ',,', [rfReplaceAll]),
+    '-serial', 'chardev:log',
+    { QEMU connects to this program, so nobody has to try again and again. }
+    '-chardev', 'socket,id=module,path=' + StringReplace(Path, ',', ',,', [rfReplaceAll]),
+    '-device', 'virtio-serial-device,max_ports=2',
+    '-device', 'virtserialport,chardev=module,nr=1']);
+  Process.Execute;
+  Await(FListener, POLLIN, GetTickCount64 + StartTimeout);
+  FSocket := fpAccept(FListener, nil, nil);
+  if FSocket < 0 then
+    raise EModule.Create('QEMU did not connect: ' + SysErrorMessage(SocketError));
+  Private_(FSocket);
+  CloseHandle(FListener);
+end;
+
+{$if defined(LINUX) and defined(CPUX86_64)}
+
+{ TModuleProcess }
+
+constructor TModuleProcess.Create(const FileName: string);
+var
+  Pair: array[0..1] of Integer;
+begin
+  inherited Create;
+  if CpuOf(LoadBytes(FileName)) <> mcX64 then
+    raise EModule.Create('Only an x86-64 module runs as a process.');
+  if fpSocketPair(AF_UNIX, SOCK_STREAM, 0, @Pair) <> 0 then
+    raise EModule.Create('There is no socket: ' + SysErrorMessage(SocketError));
+  FSocket := Pair[0];
+  FModuleEnd := Pair[1];
+  try
+    Private_(FSocket);
+    Private_(FModuleEnd);
+    Process.Executable := ExpandFileName(FileName);
+    Process.OnForkEvent := Forked;
+    Process.Execute;
+  finally
+    CloseHandle(FModuleEnd);
+  end;
+end;
+
+{ In the new process: the channel of a module is file 3. }
+procedure TModuleProcess.Forked(Sender: TObject);
+begin
+  if FModuleEnd = 3 then
+    FpFcntl(3, F_SETFD, 0)
+  else
+    FpDup2(FModuleEnd, 3);
+end;
+
+{$endif}
+
+end.

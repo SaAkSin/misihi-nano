@@ -1,2 +1,5 @@
 build/
-__pycache__/
+Linux64/
+macOS/
+Win64/
+arti.cfg
