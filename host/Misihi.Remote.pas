@@ -4,13 +4,17 @@
   What goes through the channel of Misihi.Tls, with all numbers in little endian:
 
     a call:     size: 4 bytes, of what follows
-                version: 1 byte, 1 for what is described here
+                version: 1 byte, 1, or 2 if the caller wants to know how much is done
                 time: 4 bytes, the milliseconds that the caller still waits
                 the name of the module, and that of the function: a byte with the size, the text
                 the data
     an answer:  size: 4 bytes, of what follows
                 kind: 1 byte, one of the constants below
                 the answer, or the text of the exception
+    before it:  size: 4 bytes, 2
+                kind: 1 byte, akProgress
+                how much is done: 1 byte, in percent
+                Any number of them, and only for version 2
 
   An answer looks the same in all versions, so that a server can refuse a version that it does
   not know.
@@ -26,14 +30,15 @@ uses
 
 const
   CallVersion = 1;
+  ProgressVersion = 2;
   akAnswer = 0;
   akFailed = 1;
   akGone = 2;
   akTimeout = 3;
   akBusy = 4;
   akRefused = 5;
-  { 6 is taken by the progress of calls. This one says that the server ends and has not started
-    the function. It may also come without a call. }
+  akProgress = 6;
+  { The server ends and has not started the function. It may also come without a call. }
   akEnding = 7;
   { As for a module on this computer }
   MaxMessage = 64 * 1024 * 1024;
@@ -78,7 +83,8 @@ type
     destructor Destroy; override;
     { Raises what TModulePool.Call raises on the other computer, or EModuleAway or EModuleLost.
       Never calls a function twice. Any number of threads may call }
-    function Call(const Func: string; const Data: RawByteString = ''): RawByteString;
+    function Call(const Func: string; const Data: RawByteString = '';
+      Progress: TModuleProgress = nil): RawByteString;
     { For the next calls. Those that run end with the old settings. }
     procedure Change(const Settings: TRemoteSettings);
     property Settings: TRemoteSettings read FSettings;
@@ -231,15 +237,16 @@ begin
   Item.Free;
 end;
 
-function TRemoteModule.Call(const Func: string; const Data: RawByteString): RawByteString;
+function TRemoteModule.Call(const Func: string; const Data: RawByteString;
+  Progress: TModuleProgress): RawByteString;
 var
   Channel: TTlsChannel;
   Settings: TRemoteSettings;
-  Round, Left: Integer;
+  Round, Left, Last: Integer;
   Limit, Time: QWord;
   Head: RawByteString;
   Size: LongWord;
-  Kind: Byte;
+  Version, Kind: Byte;
   Reused, Fresh: Boolean;
   Away: QWord;
 
@@ -261,6 +268,10 @@ begin
   Limit := GetTickCount64 + QWord(Settings.Timeout);
   Fresh := False;
   Away := 0;
+  Version := CallVersion;
+  if Assigned(Progress) then
+    Version := ProgressVersion;
+  Last := -1;
   repeat
     Channel := Take(Settings, Round, Fresh, Limit, Reused);
     try
@@ -268,7 +279,7 @@ begin
       if Time >= Limit then
         raise EModuleAway.CreateFmt('There was no connection to %s in time.', [Settings.Address]);
       Left := Limit - Time;
-      Head := AnsiChar(CallVersion) + Bytes4(Left) + AnsiChar(Length(Settings.Module)) + Settings.Module +
+      Head := AnsiChar(Version) + Bytes4(Left) + AnsiChar(Length(Settings.Module)) + Settings.Module +
         AnsiChar(Length(Func)) + Func;
       Head := Bytes4(Length(Head) + Length(Data)) + Head;
       try
@@ -291,11 +302,20 @@ begin
       try
         Channel.Send(@Head[Length(Head)], 1, Limit);
         Head := '';
-        Channel.Receive(@Size, 4, Limit + Grace);
-        Size := LEtoN(Size);
-        if (Size < 1) or (Size > MaxMessage) then
-          raise ETlsClosed.Create('The answer is none.');
-        Channel.Receive(@Kind, 1, Limit + Grace);
+        repeat
+          Channel.Receive(@Size, 4, Limit + Grace);
+          Size := LEtoN(Size);
+          if (Size < 1) or (Size > MaxMessage) then
+            raise ETlsClosed.Create('The answer is none.');
+          Channel.Receive(@Kind, 1, Limit + Grace);
+          if Kind <> akProgress then Break;
+          if (Size <> 2) or not Assigned(Progress) then
+            raise ETlsClosed.Create('The answer is none.');
+          Channel.Receive(@Kind, 1, Limit + Grace);
+          if (Kind > 100) or (Kind <= Last) then Continue;
+          Last := Kind;
+          Progress(Last);
+        until False;
         SetLength(Result, Size - 1);
         if Result <> '' then
           Channel.Receive(@Result[1], Length(Result), Limit + Grace);

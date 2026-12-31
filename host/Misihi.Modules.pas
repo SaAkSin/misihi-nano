@@ -55,7 +55,8 @@ type
       The pool stays the same one when the modules change. }
     function Pool(const Name: string): TModulePool;
     { Calls a function here or on the other computer. See TModulePool.Call and TRemoteModule.Call }
-    function Call(const Name, Func: string; const Data: RawByteString = ''): RawByteString;
+    function Call(const Name, Func: string; const Data: RawByteString = '';
+      Progress: TModuleProgress = nil): RawByteString;
     { Starts all of them now, so that the first calls do not wait. Those on other computers run
       already, and are not asked. }
     procedure Start;
@@ -70,7 +71,8 @@ type
   such as one for tests. }
 function DeployedModules: TDeployedModules;
 { See TDeployedModules.Call }
-function CallModule(const Name, Func: string; const Data: RawByteString = ''): RawByteString;
+function CallModule(const Name, Func: string; const Data: RawByteString = '';
+  Progress: TModuleProgress = nil): RawByteString;
 
 implementation
 
@@ -134,9 +136,10 @@ begin
   end;
 end;
 
-function CallModule(const Name, Func: string; const Data: RawByteString): RawByteString;
+function CallModule(const Name, Func: string; const Data: RawByteString;
+  Progress: TModuleProgress): RawByteString;
 begin
-  Result := DeployedModules.Call(Name, Func, Data);
+  Result := DeployedModules.Call(Name, Func, Data, Progress);
 end;
 
 { TWatcher }
@@ -421,15 +424,16 @@ begin
   Result := TModulePool(Item);
 end;
 
-function TDeployedModules.Call(const Name, Func: string; const Data: RawByteString): RawByteString;
+function TDeployedModules.Call(const Name, Func: string; const Data: RawByteString;
+  Progress: TModuleProgress): RawByteString;
 var
   Item: TObject;
 begin
   Item := Get(Name);
   if Item is TRemoteModule then
-    Result := TRemoteModule(Item).Call(Func, Data)
+    Result := TRemoteModule(Item).Call(Func, Data, Progress)
   else
-    Result := TModulePool(Item).Call(Func, Data);
+    Result := TModulePool(Item).Call(Func, Data, 0, Progress);
 end;
 
 { The callers have FSwapping. After an exception everything is as before. }

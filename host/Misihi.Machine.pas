@@ -21,8 +21,15 @@ type
   { The module took too long, and was ended. }
   EModuleTimeout = class(EModule);
 
+  { How much of a call is done, from 0 to 100. It comes in the thread of the call, only when the
+    number grows, and only if the function of the module uses Report. An exception in it ends
+    the module and leaves Call. }
+  TModuleProgress = procedure(Percent: Integer) of object;
+
   TRunningModule = class
   private
+    { Whether misihi.progress was called }
+    FAsked: Boolean;
     FDirectory: string;
     FListener: Integer;
     FProcess: TProcess;
@@ -33,6 +40,8 @@ type
     procedure Receive(P: PByte; Count: SizeInt; Limit: QWord);
     procedure Send(P: PByte; Count: SizeInt; Limit: QWord);
     procedure Gone;
+    function Exchange(const Name: string; const Data: RawByteString; Limit: QWord;
+      Progress: TModuleProgress): RawByteString;
   protected
     { Runs in the new process, before its program }
     procedure Forked(Sender: TObject); virtual;
@@ -46,7 +55,7 @@ type
     { Raises EModuleFailed, EModuleGone or EModuleTimeout. After the last two only Free
       is of use. }
     function Call(const Name: string; const Data: RawByteString = '';
-      Timeout: Integer = 10000): RawByteString;
+      Timeout: Integer = 10000; Progress: TModuleProgress = nil): RawByteString;
     { Ends the module at once }
     procedure Stop;
     function Running: Boolean;
@@ -321,12 +330,9 @@ begin
 end;
 
 function TRunningModule.Call(const Name: string; const Data: RawByteString;
-  Timeout: Integer): RawByteString;
+  Timeout: Integer; Progress: TModuleProgress): RawByteString;
 var
   Limit: QWord;
-  Size: LongWord;
-  Status: Byte;
-  Head: RawByteString;
 begin
   if (Name = '') or (Length(Name) > 255) then
     raise EModule.Create('The name of a function has 1 to 255 bytes.');
@@ -336,6 +342,34 @@ begin
     raise EModuleGone.Create('The module has ended.');
   Inc(FCalls);
   Limit := GetTickCount64 + QWord(Timeout);
+  if Assigned(Progress) and not FAsked then
+  begin
+    FAsked := True;
+    try
+      Exchange('misihi.progress', '', Limit, nil);
+    except
+      { A module from before this has no such function, and never reports. }
+      on EModuleFailed do ;
+    end;
+  end;
+  Result := Exchange(Name, Data, Limit, Progress);
+end;
+
+function TRunningModule.Exchange(const Name: string; const Data: RawByteString; Limit: QWord;
+  Progress: TModuleProgress): RawByteString;
+var
+  Size: LongWord;
+  Status: Byte;
+  Head: RawByteString;
+  Last: Integer;
+
+  procedure NoAnswer;
+  begin
+    Stop;
+    raise EModuleGone.Create('The module has sent something that is no answer.');
+  end;
+
+begin
   Size := NtoLE(LongWord(1 + Length(Name) + Length(Data)));
   SetLength(Head, 4);
   Move(Size, Head[1], 4);
@@ -343,14 +377,26 @@ begin
   Send(@Head[1], Length(Head), Limit);
   if Data <> '' then
     Send(@Data[1], Length(Data), Limit);
-  Receive(@Size, 4, Limit);
-  Size := LEtoN(Size);
-  if (Size < 1) or (Size > MaxAnswer) then
-  begin
-    Stop;
-    raise EModuleGone.Create('The module has sent something that is no answer.');
-  end;
-  Receive(@Status, 1, Limit);
+  Last := -1;
+  repeat
+    Receive(@Size, 4, Limit);
+    Size := LEtoN(Size);
+    if (Size < 1) or (Size > MaxAnswer) then
+      NoAnswer;
+    Receive(@Status, 1, Limit);
+    if Status <> 2 then Break;
+    if Size <> 2 then
+      NoAnswer;
+    Receive(@Status, 1, Limit);
+    if not Assigned(Progress) or (Status > 100) or (Status <= Last) then Continue;
+    Last := Status;
+    try
+      Progress(Last);
+    except
+      Stop;
+      raise;
+    end;
+  until False;
   SetLength(Result, Size - 1);
   if Result <> '' then
     Receive(@Result[1], Length(Result), Limit);

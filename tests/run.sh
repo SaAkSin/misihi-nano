@@ -16,7 +16,7 @@ rm -rf "$OUT"
 mkdir -p "$OUT/units"
 cd "$STUDIO"
 . scripts/fpc.sh
-compile -dVCL_HEADLESS -gl -Cr -Co -Fusrc/testing "-Fu$ROOT/host" \
+compile -dVCL_HEADLESS -gl -Cr -Co -Fusrc/testing "-Fu$ROOT/host" "-Fu$ROOT/modules" \
   "-Fu$ROOT/tests/Unit" "-Fu$ROOT/tests/Feature" \
   "-FU$OUT/units" "-FE$OUT" "$ROOT/tests/MisihiNanoTests.dpr"
 cd "$ROOT"

@@ -1,0 +1,11 @@
+{
+  "name": "upload",
+  "version": "0.1.0",
+  "files": { "x86_64": "Upload", "aarch64": "Upload.img" },
+  "functions": ["inspect"],
+  "memory": 384,
+  "timeout": 60000,
+  "warm": 2,
+  "max": 4,
+  "calls": 1
+}

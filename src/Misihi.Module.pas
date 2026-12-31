@@ -2,7 +2,9 @@
   code runs in a machine of misihi-nano and as a process that has file 3 open.
 
   A request:  length (4 bytes, little endian), length of the name (1), name, data
-  An answer:  length (4), 0 for a result or 1 for an error (1), data }
+  An answer:  length (4), 0 for a result or 1 for an error (1), data
+  Before it:  length (4), 2 (1), how much is done in percent (1). Any number of them, but only
+              after the host has called misihi.progress, as an older one does not know them }
 unit Misihi.Module;
 
 {$mode objfpc}{$H+}
@@ -18,6 +20,9 @@ type
 { Names that start with misihi. are for the host: misihi.functions answers with the names
   of all functions, one on each line. }
 procedure Provide(const Name: string; Func: TModuleFunction);
+{ For a function that takes long: tells the caller how much is done, from 0 to 100. It costs
+  nothing when nobody asks or when the number is the same as before. }
+procedure Report(Percent: Integer);
 { Answers until the caller goes }
 procedure Serve;
 
@@ -33,6 +38,9 @@ const
 var
   Names: array of string;
   Funcs: array of TModuleFunction;
+  { Whether the host knows what Report sends, and the last number of this call }
+  Reports: Boolean;
+  Reported: Integer;
 
 procedure Provide(const Name: string; Func: TModuleFunction);
 begin
@@ -69,10 +77,31 @@ begin
   end;
 end;
 
+procedure Report(Percent: Integer);
+var
+  Message: packed record
+    Size: LongWord;
+    Status, Percent: Byte;
+  end;
+begin
+  if Percent > 100 then Percent := 100;
+  if not Reports or (Percent <= Reported) then Exit;
+  Reported := Percent;
+  Message.Size := NtoLE(LongWord(2));
+  Message.Status := 2;
+  Message.Percent := Percent;
+  WriteAll(@Message, SizeOf(Message));
+end;
+
 function Call(const Name: string; const Data: RawByteString): RawByteString;
 var
   I: Integer;
 begin
+  if Name = 'misihi.progress' then
+  begin
+    Reports := True;
+    Exit('');
+  end;
   if Name = 'misihi.functions' then
   begin
     Result := '';
@@ -101,6 +130,7 @@ begin
     SetLength(Body, Size);
     if not ReadAll(@Body[1], Size) then Break;
     Status := #0;
+    Reported := -1;
     try
       Answer := Call(Copy(Body, 2, Ord(Body[1])), Copy(Body, 2 + Ord(Body[1]), MaxInt));
     except
