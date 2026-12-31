@@ -61,8 +61,9 @@ type
     constructor Create(const Folder: string; const Changes: string = '');
     { No call may be running. }
     destructor Destroy; override;
-    { Raises what TMachine.Call raises, or EModuleBusy. Never calls a function twice }
-    function Call(const Name: string; const Data: RawByteString = ''): RawByteString;
+    { Raises what TMachine.Call raises, or EModuleBusy. Never calls a function twice. Timeout
+      can only make the time of the settings shorter. 0 leaves it. }
+    function Call(const Name: string; const Data: RawByteString = ''; Timeout: Integer = 0): RawByteString;
     { Starts the machines of the new version, and only then sends new calls to them. Calls
       that are running end on the old version. If the new version does not start, there is
       an exception, and the old one goes on. What a machine has in its memory does not move
@@ -464,15 +465,17 @@ begin
   end;
 end;
 
-function TModulePool.Call(const Name: string; const Data: RawByteString): RawByteString;
+function TModulePool.Call(const Name: string; const Data: RawByteString; Timeout: Integer): RawByteString;
 var
   Version: TPoolVersion;
   Machine: TMachine;
   Limit: QWord;
 begin
   FLock.Enter;
-  Limit := GetTickCount64 + QWord(FCurrent.Settings.Timeout);
+  if (Timeout <= 0) or (Timeout > FCurrent.Settings.Timeout) then
+    Timeout := FCurrent.Settings.Timeout;
   FLock.Leave;
+  Limit := GetTickCount64 + QWord(Timeout);
   Machine := Take(Limit, Version);
   try
     if not Version.Settings.Provides(Name) then
