@@ -64,6 +64,8 @@ const
   IdleTime = 60000;
   { Without any progress in the middle of a message }
   StallTime = 30000;
+  { For a call that is on its way when the server ends }
+  EndingTime = 300;
   Block = 65536;
 
 type
@@ -182,10 +184,30 @@ var
     end;
   end;
 
+  { A call may be on its way. The caller then knows that it can make it again. Bytes that nobody
+    has read would throw this answer away with the connection, so they are taken a moment longer. }
+  procedure SayEnding;
+  var
+    Limit: QWord;
+    B: Byte;
+  begin
+    Reply := Bytes4(1) + AnsiChar(akEnding);
+    Limit := GetTickCount64 + EndingTime;
+    FChannel.Send(@Reply[1], Length(Reply), Limit);
+    while GetTickCount64 < Limit do
+      if FChannel.Wait(20) then
+        FChannel.Receive(@B, 1, Limit);
+  end;
+
 begin
   Since := GetTickCount64;
-  while not FServer.FClosing do
+  while True do
   begin
+    if FServer.FClosing then
+    begin
+      SayEnding;
+      Exit;
+    end;
     if not FChannel.Wait(200) then
     begin
       if GetTickCount64 - Since >= IdleTime then Exit;
@@ -201,6 +223,7 @@ begin
     if FServer.FClosing then
     begin
       FServer.FLock.Leave;
+      SayEnding;
       Exit;
     end;
     Inc(FServer.FWorking);

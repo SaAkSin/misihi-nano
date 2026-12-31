@@ -27,6 +27,8 @@ type
   ETlsTimeout = class(ETls);
   { Somebody is there, but without the same key }
   ETlsRefused = class(ETls);
+  { It has closed the connection without a word about the key. It may also be ending. }
+  ETlsSilent = class(ETlsRefused);
 
   { Gives the key of a program that wants to connect. False when there is none }
   TFindKey = function(const Name: string; out Key: RawByteString): Boolean of object;
@@ -421,7 +423,8 @@ begin
       freeaddrinfo(List);
     end;
     if (Error <> ESysECONNREFUSED) or (GetTickCount64 + RetryTime >= Limit) then
-      raise ETlsClosed.CreateFmt('%s cannot be reached: %s', [Address, Reason]);
+      raise ETlsClosed.CreateFmt('%s cannot be reached: %s. Its service may not run, or a firewall ' +
+        'does not let the port in.', [Address, Reason]);
     Sleep(RetryTime);
   end;
 end;
@@ -547,7 +550,7 @@ begin
       Fill(Limit);
     except
       on ETlsClosed do
-        raise ETlsRefused.Create('The other side has closed the connection. It may not know this key.');
+        raise ETlsSilent.Create('The other side has closed the connection. It may not know this key.');
     end;
   until False;
   Flush(Limit);

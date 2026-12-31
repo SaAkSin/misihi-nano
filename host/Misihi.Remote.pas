@@ -32,6 +32,9 @@ const
   akTimeout = 3;
   akBusy = 4;
   akRefused = 5;
+  { 6 is taken by the progress of calls. This one says that the server ends and has not started
+    the function. It may also come without a call. }
+  akEnding = 7;
   { As for a module on this computer }
   MaxMessage = 64 * 1024 * 1024;
   { The usual port of MisihiServe }
@@ -93,6 +96,10 @@ const
   Grace = 1000;
   { For a computer that is away, so that a long time limit does not hide it }
   AwayTime = 8000;
+  { Before the next try, when the server says that it ends }
+  EndingTime = 50;
+  { How often a connection may end before the other side has greeted }
+  Greetings = 3;
 
 type
   TIdle = class
@@ -156,6 +163,7 @@ function TRemoteModule.Take(const Settings: TRemoteSettings; Round: Integer; Fre
   Limit: QWord; out Reused: Boolean): TTlsChannel;
 var
   Item: TIdle;
+  Count: Integer;
 begin
   Reused := True;
   while not Fresh do
@@ -182,13 +190,22 @@ begin
   Reused := False;
   if Limit > GetTickCount64 + AwayTime then
     Limit := GetTickCount64 + AwayTime;
-  try
-    Result := TTlsChannel.Connect(Settings.Address, Settings.Client, Settings.Key, Limit);
-  except
-    on E: ETls do
-      raise EModuleAway.CreateFmt('The module %s on %s cannot be called. %s',
-        [Settings.Module, Settings.Address, E.Message]);
-  end;
+  Count := 0;
+  repeat
+    try
+      Exit(TTlsChannel.Connect(Settings.Address, Settings.Client, Settings.Key, Limit));
+    except
+      on E: ETls do
+      begin
+        Inc(Count);
+        { A server that ends closes those that it has not greeted yet. }
+        if not (E is ETlsSilent) or (Count > Greetings) or (GetTickCount64 + EndingTime >= Limit) then
+          raise EModuleAway.CreateFmt('The module %s on %s cannot be called. %s',
+            [Settings.Module, Settings.Address, E.Message]);
+      end;
+    end;
+    Sleep(EndingTime);
+  until False;
 end;
 
 procedure TRemoteModule.Give(Channel: TTlsChannel; Round: Integer);
@@ -224,6 +241,7 @@ var
   Size: LongWord;
   Kind: Byte;
   Reused, Fresh: Boolean;
+  Away: QWord;
 
   procedure TooLate;
   begin
@@ -242,6 +260,7 @@ begin
   FLock.Leave;
   Limit := GetTickCount64 + QWord(Settings.Timeout);
   Fresh := False;
+  Away := 0;
   repeat
     Channel := Take(Settings, Round, Fresh, Limit, Reused);
     try
@@ -285,6 +304,19 @@ begin
         on E: ETls do
           raise EModuleLost.CreateFmt('The connection to %s has ended during the call of %s. ' +
             'The function may have run.', [Settings.Address, Func]);
+      end;
+      if Kind = akEnding then
+      begin
+        FreeAndNil(Channel);
+        { It may start again, or another one takes its place. }
+        if Away = 0 then
+          Away := GetTickCount64 + AwayTime;
+        if GetTickCount64 >= Away then
+          raise EModuleAway.CreateFmt('The module %s on %s cannot be called. Its server ends.',
+            [Settings.Module, Settings.Address]);
+        Fresh := True;
+        Sleep(EndingTime);
+        Continue;
       end;
     except
       Channel.Free;

@@ -36,6 +36,7 @@ type
     procedure TestOddCalls;
     procedure TestTimeLimit;
     procedure TestServerStartsAgain;
+    procedure TestServerEndsBetweenCalls;
     procedure TestServerEndsDuringACall;
     procedure TestCloseLetsCallsEnd;
     procedure TestNobodyIsThere;
@@ -367,6 +368,36 @@ begin
   finally
     Late.WaitFor;
     Late.Free;
+  end;
+end;
+
+{ A server that ends in peace fails no call, because it says which ones it has not started. }
+procedure TRemoteTest.TestServerEndsBetweenCalls;
+var
+  Callers: array[0..3] of TCaller;
+  Port: Word;
+  I: Integer;
+begin
+  Connect;
+  FRemote.Call('echo', 'hello');
+  Port := FServer.Port;
+  for I := 0 to High(Callers) do
+    Callers[I] := TCaller.Create(FRemote, 'echo', 2000);
+  try
+    for I := 1 to 6 do
+    begin
+      Sleep(100 + I * 7);
+      FServer.Close(5000);
+      FreeAndNil(FServer);
+      Serve(Port);
+    end;
+  finally
+    for I := 0 to High(Callers) do
+    begin
+      Callers[I].WaitFor;
+      CheckEquals('', Callers[I].Error);
+      Callers[I].Free;
+    end;
   end;
 end;
 
