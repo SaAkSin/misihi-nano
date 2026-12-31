@@ -2,7 +2,7 @@
 
 아직 시제품입니다.
 
-Pascal 모듈 하나를 운영체제 없이 작은 VM으로 부팅합니다. [Toro](https://github.com/torokernel/torokernel)의 생각을 따르지만, 그 코드는 보지 않고 규격만 보고 썼습니다.
+Pascal 모듈 하나를 운영체제 없이 작은 VM으로 부팅합니다.
 
 | 폴더 | 내용 |
 | --- | --- |
