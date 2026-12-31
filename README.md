@@ -6,7 +6,7 @@ Pascal 모듈 하나를 운영체제 없이 작은 VM으로 부팅합니다.
 
 | 폴더 | 내용 |
 | --- | --- |
-| `src` | VM 안에서 도는 커널(`Misihi.Kernel`)과 모듈이 쓰는 유닛(`Misihi.Module`) |
+| `src` | VM 안에서 도는 커널(`Misihi.Kernel`, 난수는 `Misihi.ChaCha`)과 모듈이 쓰는 유닛(`Misihi.Module`) |
 | `modules` | 모듈. `Picture`는 사진의 썸네일을 만들고, `Upload`는 올라온 파일을 검사합니다. |
 | `host` | 앱이 쓰는 유닛. `Misihi.Pool`은 모듈을 미리 띄워 두고 새 버전으로 핫스왑합니다. `Misihi.Machine`은 VM 하나를 다룹니다. `Misihi.Modules`는 앱과 함께 배포한 모듈이나 다른 컴퓨터의 모듈을 이름으로 부릅니다. `Misihi.Callbacks`에는 모듈이 부를 수 있는 앱의 함수를 등록합니다. `MisihiServe.dpr`은 다른 컴퓨터의 앱이 모듈을 부르게 하는 서버 프로그램입니다. |
 | `MisihiNano.dpr` | 터미널에서 모듈을 부르는 프로그램. 아띠 스튜디오로 여는 프로젝트입니다. |
@@ -228,6 +228,21 @@ end.
 ```
 
 POSA의 패턴으로 보면 요청의 번호는 Asynchronous Completion Token이고, 위의 검사와 기록은 Interceptor입니다. 전문은 `src/Misihi.Module.pas`에 있습니다.
+
+## 난수와 GUID
+
+VM을 띄울 때마다 앱이 있는 운영체제의 안전한 난수 32바이트를 모듈에 넘기고, 커널이 그것으로 난수를 만듭니다(ChaCha20). 모듈의 코드는 고칠 것이 없습니다.
+
+| 모듈에서 | 토큰, 키, 비밀번호에 |
+| --- | --- |
+| `RandomBytes(32)`(`Misihi.Module`) | 씁니다. |
+| `CreateGUID` | 추측할 수 없는 122비트입니다. 키에는 `RandomBytes`를 쓰세요. |
+| `/dev/urandom`을 읽는 코드 | 씁니다. |
+| `Randomize`와 `Random` | **쓰지 마세요.** VM마다 다른 수가 나오지만, 시작값이 32비트뿐이고 나온 수를 보면 다음 수를 계산할 수 있습니다. |
+
+- `Randomize`를 부르지 않은 `Random`은 Delphi처럼 늘 같은 수를 냅니다.
+- 이 기능이 생기기 전에 만든 모듈은 같은 초에 띄운 VM끼리 GUID가 같습니다. **모듈을 다시 빌드해야 고쳐집니다.**
+- 새 모듈을 옛 앱이나 옛 `MisihiServe`로 띄우면 CPU의 난수를 씁니다. CPU에도 없으면(Apple M1 등) 안전하지 않은 값을 내는 대신, 난수를 처음 찾을 때 VM이 이유를 남기고 꺼집니다.
 
 ## 모듈의 진행률
 

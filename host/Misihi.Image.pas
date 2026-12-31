@@ -18,7 +18,8 @@ function LoadBytes(const FileName: string): RawByteString;
 procedure SaveBytes(const FileName: string; const Bytes: RawByteString);
 { Which processor a module file is for. It may be an ELF file for x86-64 or an Image. }
 function CpuOf(const Bytes: RawByteString): TModuleCpu;
-{ 1 for the first modules. 2 can use KVM, and runs in every QEMU. }
+{ 1 for the first modules. 2 can use KVM, and runs in every QEMU.
+  3 takes a seed for its random numbers. }
 function KernelOf(const Bytes: RawByteString): Integer;
 { The declarations of the functions, sorted, such as IPicture:0123456789abcdef; for each. ''
   for a module without any. See Misihi.Stubs }

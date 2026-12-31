@@ -11,6 +11,9 @@ interface
 
 implementation
 
+uses
+  Misihi.ChaCha;
+
 {$ifdef CPUX86_64}{$L boot_x86_64.o}{$endif}
 {$ifdef CPUAARCH64}{$L boot_aarch64.o}{$endif}
 
@@ -29,6 +32,10 @@ const
   StackSize = 1024 * 1024;
   ENOENT = -2; EBADF = -9; ENOMEM = -12; EINVAL = -22; ENOTTY = -25; ESPIPE = -29; ENOSYS = -38;
   Channel = 3;
+  RandomFile = 4;             { /dev/urandom }
+  UuidFile = 5;
+  UuidName = '/proc/sys/kernel/random/uuid';
+  SeedSize = 32;
 
 {$ifdef CPUX86_64}
   NrRead = 0; NrWrite = 1; NrMmap = 9; NrMprotect = 10; NrMunmap = 11;
@@ -108,6 +115,9 @@ var
 {$endif}
   CmdLine: PChar;
   Unknown: array[0..511] of Boolean;
+  RandomKey: TChaChaKey;
+  Seeded: Boolean;           { nobody outside can guess RandomKey }
+  UuidRead: Boolean;
 
 procedure Idle; external name 'misihi_idle';
 procedure LoadMap(Table: PQ); external name 'misihi_load_map';
@@ -123,6 +133,7 @@ function In32(Port: LongWord): LongWord; external name 'misihi_in32';
 procedure CpuId(Leaf: LongWord; Values: PLongWord); external name 'misihi_cpuid';
 procedure WriteMsr(Index: LongWord; Value: QWord); external name 'misihi_write_msr';
 {$else}
+procedure FlushCode(Addr: QWord); external name 'misihi_flush_code';
 function TickRate: QWord; external name 'misihi_tick_rate';
 function PhdrCount: QWord; external name 'misihi_phdr_count';
 {$endif}
@@ -679,6 +690,161 @@ begin
   NowNs := T;
 end;
 
+function Option(Name: PChar; Default: QWord): QWord; forward;
+
+{ Random numbers
+
+  The program outside sends a seed from its operating system before the first message, and says
+  so in the command line. It is not in the command line itself, which others can see. ChaCha20
+  makes any number of bytes of it. Each time the key is replaced as well, so what is in the
+  memory later does not tell what came before. }
+
+procedure RandomFill(Dest: PByte; Count: Int64);
+const
+  Nonce: TChaChaNonce = (0, 0, 0);
+var
+  Block, Next: TChaChaBlock;
+  Counter: LongWord;
+  I: LongInt;
+begin
+  ChaChaBlock(RandomKey, 0, Nonce, Next);
+  Counter := 0;
+  while Count > 0 do
+  begin
+    Inc(Counter);
+    ChaChaBlock(RandomKey, Counter, Nonce, Block);
+    I := 0;
+    while (I < SizeOf(Block)) and (Count > 0) do
+    begin
+      Dest^ := PByte(@Block)[I];
+      Inc(Dest); Inc(I); Dec(Count);
+    end;
+  end;
+  for I := 0 to High(RandomKey) do RandomKey[I] := Next[I];
+  for I := 0 to High(Block) do
+  begin
+    Block[I] := 0;
+    Next[I] := 0;
+  end;
+end;
+
+{ In the place of Randomize, which takes the seconds of the clock: machines that start together
+  would have the same numbers. }
+procedure SafeRandomize;
+var
+  Value: LongWord;
+begin
+  RandomFill(@Value, SizeOf(Value));
+  RandSeed := Value;
+end;
+
+{ The run time library offers no other way. It has to be before MapAll, which makes code read
+  only, and before the run time library starts. }
+procedure ReplaceRandomize;
+var
+  At, Target: QWord;
+begin
+  At := PtrUInt(@System.Randomize);
+  Target := PtrUInt(@SafeRandomize);
+{$ifdef CPUX86_64}
+  PByte(At)^ := $E9;                               { jmp }
+  Put32(At + 1, LongWord(Target - At - 5));
+{$else}
+  Put32(At, $14000000 or (LongWord((Target - At) shr 2) and $3FFFFFF));     { b }
+  FlushCode(At);
+{$endif}
+end;
+
+procedure SetupRandom;
+var
+  Got, N: Int64;
+  I: LongInt;
+  Value: QWord;
+begin
+  Seeded := Option('misihi.seed=', 0) = SeedSize;
+  if Seeded then
+  begin
+    Got := 0;
+    while Got < SeedSize do
+    begin
+      N := Receive(PByte(@RandomKey) + Got, SeedSize - Got);
+      if N <= 0 then Die('the seed is missing', Got);
+      Inc(Got, N);
+    end;
+  end;
+  { The processor may have random numbers too. They are enough when the program outside is from
+    before the seed. }
+  N := 0;
+  for I := 0 to 3 do
+  begin
+    Value := RandomWord;
+    if Value <> 0 then Inc(N);
+    PQ(@RandomKey)[I] := PQ(@RandomKey)[I] xor Value;
+  end;
+  if N = 4 then Seeded := True;
+end;
+
+function SameText(P, Name: PChar): Boolean;
+begin
+  while (Name^ <> #0) and (P^ = Name^) do begin Inc(P); Inc(Name); end;
+  SameText := P^ = Name^;
+end;
+
+{ The run time library makes a GUID of the clock when it cannot open these files. Nobody would
+  notice that, so the module rather ends. }
+function Open(Name: PChar): Int64;
+begin
+  if SameText(Name, UuidName) then Open := UuidFile
+  else if SameText(Name, '/dev/urandom') or SameText(Name, '/dev/random') then Open := RandomFile
+  else Exit(ENOENT);
+  if not Seeded then
+    Die('no safe random numbers: the program that runs the module is too old', 0);
+  UuidRead := False;
+end;
+
+{ Another one each time the file is opened, of version 4 }
+function ReadUuid(Dest: PByte; Count: Int64): Int64;
+const
+  Digits: array[0..15] of Char = '0123456789abcdef';
+var
+  Id: array[0..15] of Byte;
+  Text: array[0..36] of Char;
+  I, At: LongInt;
+begin
+  if UuidRead or (Count <= 0) then Exit(0);
+  UuidRead := True;
+  RandomFill(@Id[0], SizeOf(Id));
+  Id[6] := Id[6] and $0F or $40;
+  Id[8] := Id[8] and $3F or $80;
+  At := 0;
+  for I := 0 to 15 do
+  begin
+    if (I = 4) or (I = 6) or (I = 8) or (I = 10) then
+    begin
+      Text[At] := '-';
+      Inc(At);
+    end;
+    Text[At] := Digits[Id[I] shr 4];
+    Text[At + 1] := Digits[Id[I] and 15];
+    Inc(At, 2);
+  end;
+  Text[At] := #10;
+  if Count > SizeOf(Text) then Count := SizeOf(Text);
+  Copy(@Text[0], Dest, Count);
+  ReadUuid := Count;
+end;
+
+{ A device for characters. Free Pascal looks whether the file is a directory. }
+function StatRandom(Dest: QWord): Int64;
+const
+  Size = {$ifdef CPUX86_64}144{$else}128{$endif};
+  Mode = {$ifdef CPUX86_64}24{$else}16{$endif};
+begin
+  Zero(PByte(Dest), Size);
+  Put32(Dest + Mode, $2124);                       { crw, only to read }
+  StatRandom := 0;
+end;
+
 { System calls }
 
 function MMap(Size, Prot: QWord): Int64;
@@ -729,6 +895,12 @@ begin
   case F^.Nr of
     NrRead:
       if F^.A[0] = Channel then Syscall := Receive(PByte(F^.A[1]), F^.A[2])
+      else if (F^.A[0] = RandomFile) and Seeded then
+      begin
+        RandomFill(PByte(F^.A[1]), F^.A[2]);
+        Syscall := F^.A[2];
+      end
+      else if (F^.A[0] = UuidFile) and Seeded then Syscall := ReadUuid(PByte(F^.A[1]), F^.A[2])
       else if F^.A[0] <> 0 then Syscall := EBADF;
     NrWrite:
       if F^.A[0] = Channel then Syscall := Send(PByte(F^.A[1]), F^.A[2])
@@ -745,7 +917,9 @@ begin
     NrMprotect, NrSigaction, NrSigprocmask, NrClose: ;
     NrIoctl: Syscall := ENOTTY;
     NrLseek: Syscall := ESPIPE;
-    NrFstat: Syscall := EBADF;
+    NrFstat:
+      if (F^.A[0] = RandomFile) or (F^.A[0] = UuidFile) then Syscall := StatRandom(F^.A[1])
+      else Syscall := EBADF;
 {$ifdef CPUX86_64}
     201: Syscall := (EpochMs + NowNs div 1000000) div 1000;     { time }
 {$endif}
@@ -781,27 +955,21 @@ begin
       end;
     NrGetrandom:
       begin
-        for I := 0 to F^.A[1] - 1 do
-        begin
-          if I and 7 = 0 then
-          begin
-            T := RandomWord;
-            if T = 0 then Exit(ENOSYS);
-          end;
-          PByte(F^.A[0])[I] := Byte(T);
-          T := T shr 8;
-        end;
+        if not Seeded then Exit(ENOSYS);
+        RandomFill(PByte(F^.A[0]), F^.A[1]);
         Syscall := F^.A[1];
       end;
+    NrOpenat: Syscall := Open(PChar(F^.A[1]));
     NrExit, NrExitGroup:
       begin
         Log('misihi: the module ended with '); LogHex(F^.A[0]); Log(#10);
         PowerOff;
       end;
 {$ifdef CPUX86_64}
-    2, 4, 6, 21, 89,            { open, stat, lstat, access, readlink }
+    2: Syscall := Open(PChar(F^.A[0]));
+    4, 6, 21, 89,               { stat, lstat, access, readlink }
 {$endif}
-    NrOpenat, NrReadlinkat{$ifndef CPUX86_64}, 79{$endif}: Syscall := ENOENT;
+    NrReadlinkat{$ifndef CPUX86_64}, 79{$endif}: Syscall := ENOENT;
   else
     if (F^.Nr >= 0) and (F^.Nr <= High(Unknown)) and not Unknown[F^.Nr] then
     begin
@@ -872,8 +1040,10 @@ begin
   if RamPages <= HeapPage + 512 then Die('too little memory', RamPages);
   EpochMs := Option('misihi.time=', 0);
   StartTicks := Ticks;
+  ReplaceRandomize;
   MapAll;
   SetupConsole;
+  SetupRandom;
   { The stack, with a page below it that leads nowhere }
   Top := AllocPages(StackSize div PageSize + 1);
   MapPage(Top, Top, acNone);

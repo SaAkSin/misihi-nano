@@ -47,6 +47,9 @@ procedure ReadSource(Offset: Int64; out Buffer; Count: Integer);
   its answer. Only for the names that are in the list callbacks of module.json. Its time is part of
   the time for the call that runs. Raises EHostCall }
 function HostCall(const Name: string; const Data: RawByteString = ''): RawByteString;
+{ Bytes that nobody can guess, for tokens, keys and passwords. Random is not for them: whoever
+  sees some of its numbers can work out the others. }
+function RandomBytes(Count: Integer): RawByteString;
 { For the units that Misihi.Stubs makes: which declaration the callbacks have, such as
   misihi.callback=IOrders:0123456789abcdef; The host finds this text in the file. }
 procedure NeedCallbacks(const Mark: string);
@@ -216,6 +219,31 @@ begin
   if (Result <> '') and not ReadAll(@Result[1], Length(Result)) then Halt(4);
   if Reply.Status <> 0 then
     raise EHostCall.Create(Result);
+end;
+
+function RandomBytes(Count: Integer): RawByteString;
+var
+  Source, N, Done: SizeInt;
+begin
+  if Count < 0 then
+    raise ERangeError.Create('The count of random bytes is wrong.');
+  SetLength(Result, Count);
+  { In a machine the kernel answers this. }
+  Source := FpOpen('/dev/urandom', O_RDONLY);
+  if Source < 0 then
+    raise Exception.Create('There are no safe random numbers.');
+  Done := 0;
+  try
+    while Done < Count do
+    begin
+      N := FpRead(Source, Result[Done + 1], Count - Done);
+      if N <= 0 then
+        raise Exception.Create('There are no safe random numbers.');
+      Inc(Done, N);
+    end;
+  finally
+    FpClose(Source);
+  end;
 end;
 
 function Call(const Name: string; const Data: RawByteString): RawByteString;

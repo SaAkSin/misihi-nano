@@ -110,11 +110,27 @@ begin
   Result := IntToStr(Length(HostCall('test.much', StringOfChar('x', StrToInt(Data)))));
 end;
 
+{ A GUID, numbers after Randomize, and bytes for a key: one on each line }
+function Chance(const Data: RawByteString): RawByteString;
+var
+  Id: TGUID;
+  Bytes: RawByteString;
+  I: Integer;
+begin
+  CreateGUID(Id);
+  Randomize;
+  Result := GUIDToString(Id) + #10 + Format('%d %d'#10, [Random(MaxInt), Random(MaxInt)]);
+  Bytes := RandomBytes(100);
+  for I := 1 to Length(Bytes) do
+    Result := Result + IntToHex(Ord(Bytes[I]), 2);
+end;
+
 begin
   { Functions with bytes may be there as well. }
   Provide('echo', Echo);
   Provide('ask', Ask);
   Provide('askmuch', AskMuch);
+  Provide('chance', Chance);
   ProvideAlbum(TAlbum.Create);
   Serve;
 end.

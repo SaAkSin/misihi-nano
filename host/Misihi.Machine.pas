@@ -116,6 +116,8 @@ const
   { What a module sends to a callback, with the name }
   MaxCallback = 1024 * 1024 + 1024;
   FD_CLOEXEC = 1;
+  { What the kernel of a module takes for its random numbers }
+  SeedSize = 32;
   {$ifdef DARWIN}
   MSG_DONTWAIT = $80;
   {$endif}
@@ -529,13 +531,28 @@ end;
 
 { TMachine }
 
+{ From the operating system: nobody can guess it. }
+function NewSeed: RawByteString;
+var
+  Stream: TFileStream;
+begin
+  SetLength(Result, SeedSize);
+  Stream := TFileStream.Create('/dev/urandom', fmOpenRead or fmShareDenyNone);
+  try
+    Stream.ReadBuffer(Result[1], SeedSize);
+  finally
+    Stream.Free;
+  end;
+end;
+
 constructor TMachine.Create(const FileName: string; Memory: Integer; const Accelerator: string;
   StartTimeout: Integer);
 var
   Address: sockaddr_un;
   Cpu: TModuleCpu;
   Image: RawByteString;
-  Path, Accel: string;
+  Path, Accel, Options: string;
+  Seed: RawByteString;
   Pci: Boolean;
 
   procedure Add(const Values: array of string);
@@ -590,8 +607,15 @@ begin
     Add(['-accel', 'tcg', '-cpu', 'max'])
   else
     Add(['-accel', Accel, '-cpu', 'host']);
-  Add(['-m', IntToStr(Memory), '-kernel', ExpandFileName(FileName),
-    '-append', 'misihi.time=' + IntToStr(DateTimeToUnix(LocalTimeToUniversal(Now)) * 1000),
+  Options := 'misihi.time=' + IntToStr(DateTimeToUnix(LocalTimeToUniversal(Now)) * 1000);
+  { Every user of this computer can see the options, so the seed itself goes over the channel. }
+  Seed := '';
+  if KernelOf(Image) >= 3 then
+  begin
+    Seed := NewSeed;
+    Options := Options + ' misihi.seed=' + IntToStr(SeedSize);
+  end;
+  Add(['-m', IntToStr(Memory), '-kernel', ExpandFileName(FileName), '-append', Options,
     '-nodefaults', '-display', 'none', '-no-reboot',
     '-chardev', 'file,id=log,path=' + StringReplace(LogFile, ',', ',,', [rfReplaceAll]),
     '-serial', 'chardev:log',
@@ -609,6 +633,8 @@ begin
     raise EModule.Create('QEMU did not connect: ' + SysErrorMessage(SocketError));
   Private_(FSocket);
   CloseHandle(FListener);
+  if Seed <> '' then
+    Send(@Seed[1], Length(Seed), GetTickCount64 + QWord(StartTimeout));
 end;
 
 {$if defined(LINUX) and defined(CPUX86_64)}
