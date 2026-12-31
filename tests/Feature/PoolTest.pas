@@ -43,6 +43,7 @@ type
     procedure TestReplacesEndedMachines;
     procedure TestReplacesAMachineThatWasKilled;
     procedure TestReplacesAfterCalls;
+    procedure TestOneCallForEachMachine;
     procedure TestManyThreads;
     procedure TestNewVersionWithoutALostCall;
     procedure TestRunningCallEndsOnTheOldVersion;
@@ -279,8 +280,7 @@ var
   end;
 
 begin
-  { misihi.functions is the first call of a machine. }
-  Module('1', ',"warm":1,"max":1,"calls":4');
+  Module('1', ',"warm":1,"max":1,"calls":3');
   FPool := TModulePool.Create(FFolder);
   Before := Machine;
   FPool.Call('echo');
@@ -292,6 +292,29 @@ begin
   CheckTrue((After <> '') and (After <> Before), 'It is the same machine.');
   for I := 1 to 20 do
     CheckEquals('yes', FPool.Call('echo', 'yes'));
+end;
+
+procedure TPoolTest.TestOneCallForEachMachine;
+var
+  First, Second: string;
+
+  function Machines: string;
+  begin
+    if not RunCommand('pgrep', ['-P', IntToStr(GetProcessID), 'qemu'], Result) then
+      Result := '';
+  end;
+
+begin
+  Module('1', ',"warm":2,"max":2,"calls":1,"check":"echo"');
+  FPool := TModulePool.Create(FFolder);
+  First := Machines;
+  CheckEquals('yes', FPool.Call('echo', 'yes'));
+  Await(2, 0);
+  Second := Machines;
+  CheckTrue(Second <> First, 'The used machine is still there.');
+  { Those that nobody has called wait, and are not replaced. }
+  Sleep(1500);
+  CheckEquals(Second, Machines);
 end;
 
 procedure TPoolTest.TestManyThreads;
