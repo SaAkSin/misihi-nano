@@ -14,6 +14,8 @@ type
     FCount, FLast: Integer;
     procedure Said(Percent: Integer);
     procedure Interrupted(Percent: Integer);
+    function NoPart(Offset: Int64; Count: Integer): RawByteString;
+    function ShortPart(Offset: Int64; Count: Integer): RawByteString;
   protected
     procedure SetUp; override;
     procedure TearDown; override;
@@ -27,6 +29,9 @@ type
     procedure TestNothingStaysForTheNextFile;
     procedure TestLargeFile;
     procedure TestProgressFromAnotherComputer;
+    procedure TestFileOfAnySize;
+    procedure TestSourceThatEnds;
+    procedure TestSourceThatNobodyReads;
   end;
 
 { What inspect takes }
@@ -65,6 +70,16 @@ end;
 procedure TUploadTest.Interrupted(Percent: Integer);
 begin
   raise EAbort.Create('enough');
+end;
+
+function TUploadTest.NoPart(Offset: Int64; Count: Integer): RawByteString;
+begin
+  raise EReadError.Create('The disk is gone.');
+end;
+
+function TUploadTest.ShortPart(Offset: Int64; Count: Integer): RawByteString;
+begin
+  Result := 'x';
 end;
 
 procedure TUploadTest.TestInspects;
@@ -164,8 +179,60 @@ begin
     StringOfChar('a', 60 * 1024 * 1024)))) > 0);
 end;
 
+{ It has more than the memory of the machine by far, and the module reads its two ends. }
+procedure TUploadTest.TestFileOfAnySize;
+var
+  Film: TFilm;
+begin
+  Film := TFilm.Create;
+  try
+    Check(Pos('"ok" : true', FPool.Call('check', '{"allow": "mp4"}', 0, Said, Film.Part, Film.Size)) > 0);
+    CheckEquals(100, FLast);
+    Check(Pos('"not_allowed"', FPool.Call('check', '{}', 0, nil, Film.Part, Film.Size)) > 0);
+  finally
+    Film.Free;
+  end;
+end;
+
+procedure TUploadTest.TestSourceThatEnds;
+begin
+  try
+    FPool.Call('check', '{}', 0, nil, NoPart, 5000);
+    Fail('It went on.');
+  except
+    on EReadError do ;
+  end;
+  try
+    FPool.Call('check', '{}', 0, nil, ShortPart, 5000);
+    Fail('It went on.');
+  except
+    on E: EModule do Check(Pos('has not given', E.Message) > 0, E.Message);
+  end;
+  { Without a source }
+  try
+    FPool.Call('check', '{}');
+    Fail('It went on.');
+  except
+    on EModuleFailed do ;
+  end;
+end;
+
+procedure TUploadTest.TestSourceThatNobodyReads;
+var
+  Machine: TMachine;
+begin
+  { A source that nobody reads }
+  Machine := TMachine.Create('build/x86_64/Picture');
+  try
+    CheckEquals('hello', Machine.Call('echo', 'hello', 10000, nil, NoPart, 5000));
+  finally
+    Machine.Free;
+  end;
+end;
+
 procedure TUploadTest.TestProgressFromAnotherComputer;
 var
+  Film: TFilm;
   Folder, Key: string;
   Modules: TDeployedModules;
   Server: TModuleServer;
@@ -181,6 +248,7 @@ begin
   Modules := nil;
   Server := nil;
   Remote := nil;
+  Film := TFilm.Create;
   Key := NewKey;
   try
     Modules := TDeployedModules.Create(Folder);
@@ -211,7 +279,20 @@ begin
       on EAbort do ;
     end;
     Check(Pos('"ok" : true', Remote.Call('inspect', Data)) > 0);
+    { The module reads through the network, with and without progress. }
+    FLast := -1;
+    Check(Pos('"ok" : true', Remote.Call('check', '{"allow": "mp4"}', Said, Film.Part, Film.Size)) > 0);
+    CheckEquals(100, FLast);
+    Check(Pos('"not_allowed"', Remote.Call('check', '{}', nil, Film.Part, Film.Size)) > 0);
+    try
+      Remote.Call('check', '{}', nil, NoPart, 5000);
+      Fail('It went on.');
+    except
+      on EReadError do ;
+    end;
+    Check(Pos('"ok" : true', Remote.Call('inspect', Data)) > 0);
   finally
+    Film.Free;
     Remote.Free;
     Server.Free;
     Modules.Free;

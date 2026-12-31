@@ -68,7 +68,7 @@ type
     { Raises what TMachine.Call raises, or EModuleBusy. Never calls a function twice. Timeout
       can only make the time of the settings shorter. 0 leaves it. }
     function Call(const Name: string; const Data: RawByteString = ''; Timeout: Integer = 0;
-      Progress: TModuleProgress = nil): RawByteString;
+      Progress: TModuleProgress = nil; Source: TModuleSource = nil; SourceSize: Int64 = 0): RawByteString;
     { Starts the machines of the new version, and only then sends new calls to them. Calls
       that are running end on the old version. If the new version does not start, there is
       an exception, and the old one goes on. What a machine has in its memory does not move
@@ -504,7 +504,7 @@ begin
 end;
 
 function TModulePool.Call(const Name: string; const Data: RawByteString; Timeout: Integer;
-  Progress: TModuleProgress): RawByteString;
+  Progress: TModuleProgress; Source: TModuleSource; SourceSize: Int64): RawByteString;
 var
   Version: TPoolVersion;
   Machine: TMachine;
@@ -520,7 +520,7 @@ begin
     if not Version.Settings.Provides(Name) then
       raise EModuleFailed.CreateFmt('The module %s %s has no function %s.',
         [Version.Settings.Name, Version.Settings.Version, Name]);
-    Result := Machine.Call(Name, Data, Left(Limit), Progress);
+    Result := Machine.Call(Name, Data, Left(Limit), Progress, Source, SourceSize);
   except
     on E: Exception do
     begin

@@ -328,7 +328,7 @@ procedure TRemoteTest.TestOddCalls;
 
 begin
   Serve;
-  Expect('The server only knows calls up to version 2', Ask(#3'something new'));
+  Expect('The server only knows calls up to version 3', Ask(#4'something new'));
   Expect('The call cannot be read', Ask(#2));
   Expect('The call cannot be read', Ask(#1));
   Expect('The call cannot be read', Ask(#1#9#9#0#0));

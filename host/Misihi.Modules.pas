@@ -58,7 +58,7 @@ type
     function Pool(const Name: string): TModulePool;
     { Calls a function here or on the other computer. See TModulePool.Call and TRemoteModule.Call }
     function Call(const Name, Func: string; const Data: RawByteString = '';
-      Progress: TModuleProgress = nil): RawByteString;
+      Progress: TModuleProgress = nil; Source: TModuleSource = nil; SourceSize: Int64 = 0): RawByteString;
     { Starts all of them now, so that the first calls do not wait. Those on other computers run
       already, and are not asked. }
     procedure Start;
@@ -74,7 +74,7 @@ type
 function DeployedModules: TDeployedModules;
 { See TDeployedModules.Call }
 function CallModule(const Name, Func: string; const Data: RawByteString = '';
-  Progress: TModuleProgress = nil): RawByteString;
+  Progress: TModuleProgress = nil; Source: TModuleSource = nil; SourceSize: Int64 = 0): RawByteString;
 
 implementation
 
@@ -139,9 +139,9 @@ begin
 end;
 
 function CallModule(const Name, Func: string; const Data: RawByteString;
-  Progress: TModuleProgress): RawByteString;
+  Progress: TModuleProgress; Source: TModuleSource; SourceSize: Int64): RawByteString;
 begin
-  Result := DeployedModules.Call(Name, Func, Data, Progress);
+  Result := DeployedModules.Call(Name, Func, Data, Progress, Source, SourceSize);
 end;
 
 { TWatcher }
@@ -427,15 +427,15 @@ begin
 end;
 
 function TDeployedModules.Call(const Name, Func: string; const Data: RawByteString;
-  Progress: TModuleProgress): RawByteString;
+  Progress: TModuleProgress; Source: TModuleSource; SourceSize: Int64): RawByteString;
 var
   Item: TObject;
 begin
   Item := Get(Name);
   if Item is TRemoteModule then
-    Result := TRemoteModule(Item).Call(Func, Data, Progress)
+    Result := TRemoteModule(Item).Call(Func, Data, Progress, Source, SourceSize)
   else
-    Result := TModulePool(Item).Call(Func, Data, 0, Progress);
+    Result := TModulePool(Item).Call(Func, Data, 0, Progress, Source, SourceSize);
 end;
 
 { Before any of the modules changes. It also looks at those that nobody has called yet: the
