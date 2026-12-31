@@ -21,6 +21,7 @@ type
   published
     procedure TestStandardLibrary;
     procedure TestClockRunsAtTheRightSpeed;
+    procedure TestMachinesOfTheSameSecondDiffer;
     procedure TestLargeMessages;
     procedure TestExceptionsAreAnswers;
     procedure TestThumbnail;
@@ -204,6 +205,44 @@ begin
     Sleep(5000);
     Seconds := Round((Time - Before) * SecsPerDay);
     CheckTrue((Seconds >= 4) and (Seconds <= 6), Format('%s: %d s', [CpuNames[Cpu], Seconds]));
+  end;
+end;
+
+{ Four machines start within two seconds, so some of them have the same time. }
+procedure TMachineTest.TestMachinesOfTheSameSecondDiffer;
+const
+  Files: array[TModuleCpu] of string = ('build/x86_64/Album', 'build/aarch64/Album.img');
+var
+  Cpu: TModuleCpu;
+  Seen, Answer: TStringList;
+  I, Line: Integer;
+begin
+  Seen := TStringList.Create;
+  Answer := TStringList.Create;
+  try
+    for Cpu in Cpus do
+      for I := 1 to 4 do
+      begin
+        FreeAndNil(FMachine);
+        FMachine := TMachine.Create(Files[Cpu]);
+        Answer.Text := FMachine.Call('chance');
+        CheckEquals(3, Answer.Count, Answer.Text);
+        { Version 4, as under Linux }
+        CheckEquals('4', Answer[0][16], Answer[0]);
+        CheckTrue(Answer[0][21] in ['8', '9', 'A', 'B'], Answer[0]);
+        CheckEquals(200, Length(Answer[2]));
+        for Line := 0 to 2 do
+        begin
+          CheckEquals(-1, Seen.IndexOf(Answer[Line]), CpuNames[Cpu] + ' again: ' + Answer[Line]);
+          Seen.Add(Answer[Line]);
+        end;
+        Answer.Text := FMachine.Call('chance');
+        CheckEquals(-1, Seen.IndexOf(Answer[0]), 'the second GUID');
+        CheckEquals(-1, Seen.IndexOf(Answer[2]), 'the second bytes');
+      end;
+  finally
+    Answer.Free;
+    Seen.Free;
   end;
 end;
 

@@ -19,7 +19,7 @@ cd "$STUDIO"
 # Arti Studio has a copy of Misihi.Stubs in its own path. The first path counts.
 FPCFLAGS="-Fu$ROOT/tools $FPCFLAGS"
 compile -dVCL_HEADLESS -gl -Cr -Co -Fusrc/testing "-Fu$ROOT/host" "-Fu$ROOT/modules" \
-  "-Fu$ROOT/shared" "-Fu$ROOT/tests/Album" "-Fu$ROOT/examples/Report" \
+  "-Fu$ROOT/shared" "-Fu$ROOT/src" "-Fu$ROOT/tests/Album" "-Fu$ROOT/examples/Report" \
   "-Fu$ROOT/tests/Unit" "-Fu$ROOT/tests/Feature" \
   "-FU$OUT/units" "-FE$OUT" "$ROOT/tests/MisihiNanoTests.dpr"
 cd "$ROOT"

@@ -198,6 +198,14 @@ misihi_flush_page:
         dsb ish
         isb
         ret
+        .globl misihi_flush_code
+misihi_flush_code:                      /* the processor reads the changed instruction */
+        dc cvau, x0
+        dsb ish
+        ic ivau, x0
+        dsb ish
+        isb
+        ret
         .globl misihi_ticks
 misihi_ticks:
         isb
@@ -230,5 +238,5 @@ misihi_off:
         .section .note.GNU-stack, "", %progbits
         /* The host reads the number. */
         .section .text
-        .asciz "misihi.kernel=2"
+        .asciz "misihi.kernel=3"
         .balign 4

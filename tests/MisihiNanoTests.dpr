@@ -6,6 +6,8 @@ uses
   {$ifdef UNIX}cthreads,{$endif}
   TextTestRunner,
   ImageTest in 'Unit/ImageTest.pas',
+  Misihi.ChaCha in '../src/Misihi.ChaCha.pas',
+  ChaChaTest in 'Unit/ChaChaTest.pas',
   TlsTest in 'Unit/TlsTest.pas',
   DataTest in 'Unit/DataTest.pas',
   StubsTest in 'Unit/StubsTest.pas',

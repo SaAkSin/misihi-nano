@@ -283,6 +283,7 @@ misihi_off:                             /* triple fault: the machine resets, QEM
         int3
         .section .rodata
 nothing: .skip 10
-        /* The host reads the number: 2 has a clock for KVM, and PCI. */
-        .asciz "misihi.kernel=2"
+        /* The host reads the number: 2 has a clock for KVM, and PCI. 3 takes
+           a seed for its random numbers. */
+        .asciz "misihi.kernel=3"
         .section .note.GNU-stack, "", @progbits
